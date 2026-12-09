@@ -113,12 +113,18 @@ def test_job_stats_multiple_jobs_same_function():
 
 @pytest.mark.slow
 def test_job_stats_concurrent_job_tracking():
-    """Test thread-safe job tracking under concurrent load."""
+    """Test thread-safe job tracking under concurrent load.
+
+    JobStats is a process-wide singleton, and background threads left by
+    other tests can still record jobs after the reset fixture runs. So
+    every assertion is scoped to this test's own uniquely named jobs.
+    """
     stats = JobStats()
     results = []
+    names = [f"concurrent_tracking_job_{i}" for i in range(3)]
 
     def worker(job_id):
-        func_name = f"test_job_{job_id % 3}"  # 3 different function names
+        func_name = names[job_id % 3]  # 3 different function names
         stats.start_job(func_name)
         time.sleep(0.01)  # Simulate work
         stats.finish_job(func_name, 0.01)
@@ -130,16 +136,15 @@ def test_job_stats_concurrent_job_tracking():
         for future in as_completed(futures):
             results.append(future.result())
 
-    # Verify no jobs are left running
-    assert len(stats.running) == 0
+    # Verify none of this test's jobs are left running
+    assert not any(name in stats.running for name in names)
 
     # Verify correct totals
-    total_finished = sum(stats.finished.values())
+    total_finished = sum(stats.finished[name] for name in names)
     assert total_finished == 50
 
     # Each function should have been called multiple times
-    for i in range(3):
-        func_name = f"test_job_{i}"
+    for func_name in names:
         assert stats.finished[func_name] > 0
         assert stats.timing[func_name] > 0
 
