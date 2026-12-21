@@ -184,7 +184,11 @@ Each stage type has a dedicated Pydantic config model. Pass the model's fields a
 | `t_cnt_device` | `int` | `cpu_count()` | Thread count for the outer device pool |
 | `t_cnt_port` | `int` | `cpu_count() × 4` | Thread count for the inner port pool (per device) |
 
-> **Incremental scanning:** `PortScanStage` only processes devices that haven't been port-scanned yet. This means you can insert multiple `PORT_SCAN` stages in a pipeline — each one only scans devices discovered since the last port-scan stage.
+> **Incremental scanning:** `PortScanStage` skips a port on a device only if an earlier `PORT_SCAN` stage already tested it **with the same settings** — `port_scan_config`, `service_scan_config` and `scan_services`. `port_list`, `t_cnt_device` and `t_cnt_port` don't count. So you can insert multiple `PORT_SCAN` stages in a pipeline:
+>
+> - **Same settings, same port list:** only devices discovered since the last port-scan stage are scanned.
+> - **Same settings, larger port list:** only the ports not yet tested are scanned.
+> - **Different settings** (e.g. a longer timeout, or service scanning turned on): every port in the list is rescanned. A rescanned port's service result replaces the earlier one on the device.
 
 ---
 
@@ -313,7 +317,7 @@ config = PipelineConfig(
 )
 ```
 
-> The second `PORT_SCAN` only processes devices found by the `ARP_DISCOVERY` stage — devices already scanned are skipped.
+> Both `PORT_SCAN` stages use identical settings, so the second one only processes devices found by the `ARP_DISCOVERY` stage — devices already scanned are skipped. A second port scan with different settings would rescan every device (see [Incremental scanning](#portscanstageconfig)).
 
 ## Example: IPv6 Pipeline
 

@@ -36,7 +36,7 @@ The primary model for a discovered network device.
 | `stage` | [`DeviceStage`](../config/enums.md#devicestage) | `FOUND` | Current scan stage for this device |
 | `ports_scanned` | `int` | `0` | Number of ports that have been tested |
 | `services` | `Dict[str, List[int]]` | `{}` | Service name → list of ports mapping (e.g., `{"ssh": [22]}`) |
-| `service_info` | `List[ServiceInfo]` | `[]` | Detailed service probe results |
+| `service_info` | `List[ServiceInfo]` | `[]` | Detailed service probe results. If a later stage rescans a port, its result replaces that port's earlier entry here and in `services`. |
 | `errors` | `List[DeviceErrorInfo]` | `[]` | Errors encountered during scanning (port scans, service scans, etc.) |
 
 **Computed field:**

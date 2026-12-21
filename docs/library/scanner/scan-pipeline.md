@@ -162,8 +162,8 @@ ScanContext(subnet: str)
 |--------|---------|-------------|
 | `add_device(device)` | `bool` | Add a device (deduplicated by IP). Returns `True` if added, `False` if duplicate. If the stage index is set, it's recorded on the device. |
 | `get_unscanned_devices()` | `List[Device]` | Devices not yet port-scanned |
-| `get_scanned_ports(ip)` | `Set[int]` | Returns the set of port numbers already tested for the given IP |
-| `mark_port_scanned(ip, ports=None)` | `None` | Mark an IP as having completed port scanning. Optionally pass the specific `ports: Set[int]` that were tested — these are tracked to avoid re-scanning the same ports in subsequent `PORT_SCAN` stages. |
+| `get_scanned_ports(ip, settings_key=None)` | `Set[int]` | Returns the port numbers already tested for the given IP. With `settings_key`, only ports tested with those exact scan settings are returned; without it, every tested port is. |
+| `mark_port_scanned(ip, ports=None, settings_key=None)` | `None` | Mark an IP as having completed port scanning. Optionally pass the specific `ports: Set[int]` that were tested, and the `settings_key: str` they were tested with — a later `PORT_SCAN` stage skips only ports tested with its own settings. Ports marked without a key never count as tested with the same settings. |
 | `consolidate_devices()` | `int` | Merge devices sharing the same hostname or MAC (useful for IPv6 hosts with multiple addresses). Returns count of removed duplicates. |
 
 ---
@@ -232,6 +232,8 @@ ScanPipeline(
 | Class | StageType | Description |
 |-------|-----------|-------------|
 | `PortScanStage` | `PORT_SCAN` | TCP connect scan with optional service identification |
+
+A `PortScanStage` skips ports an earlier port-scan stage already tested on the same device with the same settings, and rescans them if the settings differ. See [Incremental scanning](../config/pipeline-config.md#portscanstageconfig).
 
 All built-in stage classes are importable from the top-level package:
 
