@@ -3,16 +3,33 @@
 Generate release notes using OpenAI API based on git commit history.
 """
 
+import argparse
 import os
 import sys
 import subprocess
 from typing import Optional
 import openai
+from pydantic import BaseModel
 
 # GitHub release body limit with safety margin
 MAX_RELEASE_BODY_LENGTH = 120000  # 120KB (5KB safety margin)
 MAX_GIT_LOG_LENGTH = 80000  # Limit input to leave room for AI output
 MAX_FILE_DIFF_SIZE = 5000  # Limit per-file diff size
+MAX_UI_LOG_LENGTH = 30000  # Budget for the frontend (lanscape-ui) history
+
+UI_REPO = "mdennis281/lanscape-ui"
+
+
+class UIRange(BaseModel):
+    """The lanscape-ui commits bundled with the previous and current release."""
+    repo_dir: str
+    from_sha: str
+    to_sha: str
+
+    @property
+    def unchanged(self) -> bool:
+        """True when both releases shipped the same UI commit."""
+        return self.from_sha == self.to_sha
 
 
 def _truncate_text(
@@ -32,7 +49,8 @@ def _truncate_text(
     return text[:truncate_point] + suffix
 
 
-def _get_commit_log(from_tag: Optional[str], to_tag: str) -> str:
+def _get_commit_log(from_tag: Optional[str], to_tag: str,
+                    repo_dir: Optional[str] = None) -> str:
     """Get git commit log with statistics."""
     if from_tag:
         log_cmd = [
@@ -48,18 +66,21 @@ def _get_commit_log(from_tag: Optional[str], to_tag: str) -> str:
         ]
 
     result = subprocess.run(log_cmd, capture_output=True, text=True,
-                            check=True, encoding='utf-8', errors='replace')
+                            check=True, encoding='utf-8', errors='replace',
+                            cwd=repo_dir)
     return result.stdout.strip() if result.stdout else ""
 
 
-def _get_file_diffs(from_tag: str, to_tag: str) -> str:
+def _get_file_diffs(from_tag: str, to_tag: str,
+                    repo_dir: Optional[str] = None) -> str:
     """Get per-file diffs for changed files with size limits."""
     output = "\n\n## Code Changes by File\n"
 
     # Get list of changed files
     cmd = ["git", "diff", "--name-only", f"{from_tag}..{to_tag}"]
     result = subprocess.run(cmd, capture_output=True, text=True,
-                            check=True, encoding='utf-8', errors='replace')
+                            check=True, encoding='utf-8', errors='replace',
+                            cwd=repo_dir)
     if not result.stdout:
         return output
 
@@ -86,7 +107,8 @@ def _get_file_diffs(from_tag: str, to_tag: str) -> str:
             f"{from_tag}..{to_tag}", "--", file_path
         ]
         diff_result = subprocess.run(diff_cmd, capture_output=True, text=True,
-                                     check=True, encoding='utf-8', errors='replace')
+                                     check=True, encoding='utf-8', errors='replace',
+                                     cwd=repo_dir)
 
         if diff_result.stdout:
             file_diff = diff_result.stdout.strip()
@@ -102,11 +124,12 @@ def _get_file_diffs(from_tag: str, to_tag: str) -> str:
     return output
 
 
-def _get_first_release_files(to_tag: str) -> str:
+def _get_first_release_files(to_tag: str, repo_dir: Optional[str] = None) -> str:
     """Get key files for first release."""
     cmd = ["git", "ls-tree", "-r", "--name-only", to_tag]
     result = subprocess.run(cmd, capture_output=True, text=True,
-                            check=True, encoding='utf-8', errors='replace')
+                            check=True, encoding='utf-8', errors='replace',
+                            cwd=repo_dir)
 
     if not result.stdout:
         return ""
@@ -123,31 +146,37 @@ def _get_first_release_files(to_tag: str) -> str:
     return ""
 
 
-def get_git_log(from_tag: Optional[str] = None, to_tag: str = "HEAD") -> str:
-    """Get git log with controlled diff between two tags/commits."""
+def get_git_log(from_tag: Optional[str] = None, to_tag: str = "HEAD",
+                repo_dir: Optional[str] = None,
+                max_length: int = MAX_GIT_LOG_LENGTH) -> str:
+    """Get git log with controlled diff between two tags/commits.
+
+    ``repo_dir`` runs git in another checkout (e.g. lanscape-ui) instead of
+    the current directory; ``max_length`` caps the combined output.
+    """
     try:
-        git_output = _get_commit_log(from_tag, to_tag)
+        git_output = _get_commit_log(from_tag, to_tag, repo_dir)
 
         # Get per-file diffs for better context, but with size limits
         try:
             if from_tag:
-                diffs = _get_file_diffs(from_tag, to_tag)
+                diffs = _get_file_diffs(from_tag, to_tag, repo_dir)
                 # Combine and check total size
                 combined = git_output + diffs
-                if len(combined) > MAX_GIT_LOG_LENGTH:
+                if len(combined) > max_length:
                     # If too long, prioritize commit log over diffs
-                    if len(git_output) > MAX_GIT_LOG_LENGTH:
-                        git_output = _truncate_text(git_output, MAX_GIT_LOG_LENGTH)
+                    if len(git_output) > max_length:
+                        git_output = _truncate_text(git_output, max_length)
                     else:
                         # Truncate diffs to fit
-                        remaining_space = MAX_GIT_LOG_LENGTH - len(git_output)
+                        remaining_space = max_length - len(git_output)
                         diffs = _truncate_text(diffs, remaining_space)
                 git_output += diffs
             else:
-                first_release_info = _get_first_release_files(to_tag)
+                first_release_info = _get_first_release_files(to_tag, repo_dir)
                 combined = git_output + first_release_info
-                if len(combined) > MAX_GIT_LOG_LENGTH:
-                    git_output = _truncate_text(combined, MAX_GIT_LOG_LENGTH)
+                if len(combined) > max_length:
+                    git_output = _truncate_text(combined, max_length)
                 else:
                     git_output += first_release_info
 
@@ -161,9 +190,86 @@ def get_git_log(from_tag: Optional[str] = None, to_tag: str = "HEAD") -> str:
         return ""
 
 
-def generate_release_description(git_log: str, version: str, api_key: str) -> str:
-    """Generate release description using OpenAI API."""
+class UIHistoryError(Exception):
+    """The lanscape-ui history for a release range could not be read."""
+
+
+def get_ui_log(ui_range: Optional[UIRange]) -> Optional[str]:
+    """Frontend history between two releases.
+
+    Returns None when the UI range is unknown, and "" when the UI is unchanged.
+    Raises UIHistoryError when a range was given but its history can't be read,
+    so a bad SHA is never mistaken for "unchanged".
+    """
+    if ui_range is None:
+        return None
+    for sha in (ui_range.from_sha, ui_range.to_sha):
+        check = subprocess.run(["git", "cat-file", "-e", f"{sha}^{{commit}}"],
+                               capture_output=True, check=False, cwd=ui_range.repo_dir)
+        if check.returncode != 0:
+            raise UIHistoryError(f"lanscape-ui commit {sha} not found")
+    if ui_range.unchanged:
+        return ""
+    span = f"{ui_range.from_sha}..{ui_range.to_sha}"
+    count = subprocess.run(["git", "rev-list", "--count", span],
+                           capture_output=True, text=True, check=False,
+                           cwd=ui_range.repo_dir)
+    if count.returncode != 0 or count.stdout.strip() in ("", "0"):
+        # Differing SHAs with no commits between them (e.g. the new UI is behind
+        # the old one): don't claim anything about what changed.
+        raise UIHistoryError(f"no lanscape-ui commits in {span}")
+    ui_log = get_git_log(ui_range.from_sha, ui_range.to_sha,
+                         repo_dir=ui_range.repo_dir, max_length=MAX_UI_LOG_LENGTH)
+    if not ui_log:
+        raise UIHistoryError(f"could not read lanscape-ui history for {span}")
+    return ui_log
+
+
+def _frontend_prompt_section(ui_log: Optional[str]) -> str:
+    """Prompt text describing what is known about frontend changes."""
+    if ui_log is None:
+        return ("Keep in mind, you dont have access to the frontend changes, "
+                "so you may not have the full scope of the user-facing changes.")
+    if not ui_log:
+        return ("The bundled frontend (lanscape-ui, the React web UI) did not change "
+                "in this release, so all changes are in the Python backend above.")
+    return f"""The release also bundles the frontend (lanscape-ui, the React web UI),
+    which lives in a separate repository. These are its commits and diffs since
+    the previous release - treat them as user-facing UI changes and fold them
+    into the same sections as the backend changes:
+
+    {ui_log}
+    """
+
+
+def build_disclaimer(ui_range: Optional[UIRange]) -> str:
+    """The note shown above the AI summary, stating what it was generated from."""
+    if ui_range is None:
+        return ("> **NOTE:** The below summary is generated by AI, "
+                "it does not have context on frontend changes, "
+                "so it may not capture everything that changed.")
+    to_short = ui_range.to_sha[:7]
+    if ui_range.unchanged:
+        return ("> **NOTE:** The below summary is generated by AI from the backend "
+                f"changes. The bundled UI ([lanscape-ui `{to_short}`]"
+                f"(https://github.com/{UI_REPO}/commit/{ui_range.to_sha})) "
+                "is unchanged since the previous release.")
+    from_short = ui_range.from_sha[:7]
+    compare = (f"https://github.com/{UI_REPO}/compare/"
+               f"{ui_range.from_sha}...{ui_range.to_sha}")
+    return ("> **NOTE:** The below summary is generated by AI from the backend and "
+            f"UI ([lanscape-ui `{from_short}...{to_short}`]({compare})) changes, "
+            "so it may not capture everything perfectly.")
+
+
+def generate_release_description(git_log: str, version: str, api_key: str,
+                                 ui_log: Optional[str] = None) -> str:
+    """Generate release description using OpenAI API.
+
+    ``ui_log`` follows :func:`get_ui_log`: None = unknown, "" = unchanged.
+    """
     client = openai.OpenAI(api_key=api_key)
+    frontend_section = _frontend_prompt_section(ui_log)
 
     prompt = f"""
     Create a comprehensive and professional release description for version {version} of
@@ -221,8 +327,10 @@ def generate_release_description(git_log: str, version: str, api_key: str) -> st
     - Any changes that might affect existing users (if applicable)
 
     Be accurate, concise, and factual. You're not trying to sell what changed. Youre just relaying the facts.
-    If no significant changes are found, state that clearly. Keep in mind, you dont have access to the frontend changes,
-    so you may not have the full scope of the user-facing changes.
+    If no significant changes are found, state that clearly.
+
+    {frontend_section}
+
     When formatting the response, be a bit edgy and informal - 
     this is a message to users who are excited about the project, not a corporate press release.
     I want anyone taking the time reading these release notes to have a positive experience reading this, make
@@ -285,21 +393,39 @@ For more details, see the commit history.
 """
 
 
-def main():
+def _parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
+    """Parse CLI arguments."""
+    parser = argparse.ArgumentParser(
+        description="Generate AI release notes from git history.")
+    parser.add_argument("version", help="Version number (or tag) for the release")
+    parser.add_argument("from_tag", nargs="?", default=None,
+                        help="Previous tag to compare against")
+    parser.add_argument("--ui-repo-dir", default=None,
+                        help="Path to a full-history lanscape-ui checkout")
+    parser.add_argument("--ui-from", default=None,
+                        help="lanscape-ui SHA bundled with the previous release")
+    parser.add_argument("--ui-to", default=None,
+                        help="lanscape-ui SHA bundled with this release")
+    return parser.parse_args(argv)
+
+
+def _ui_range_from_args(args: argparse.Namespace) -> Optional[UIRange]:
+    """A UIRange only when every UI argument was given; otherwise None."""
+    if args.ui_repo_dir and args.ui_from and args.ui_to:
+        return UIRange(repo_dir=args.ui_repo_dir,
+                       from_sha=args.ui_from, to_sha=args.ui_to)
+    if args.ui_repo_dir or args.ui_from or args.ui_to:
+        print("Incomplete UI range arguments, ignoring frontend changes",
+              file=sys.stderr)
+    return None
+
+
+def main(argv: Optional[list[str]] = None):
     """Main function to generate release notes."""
-
-    if len(sys.argv) < 2:
-        print("Usage: python generate_release_notes.py <version> [from_tag]",
-              file=sys.stderr)
-        print("  version: Version number for the release", file=sys.stderr)
-        print("  from_tag: Optional previous tag to compare against", file=sys.stderr)
-        print("", file=sys.stderr)
-        print("Note: Uses GPT-4o with full context - no truncation limits!",
-              file=sys.stderr)
-        sys.exit(1)
-
-    version = sys.argv[1].split('/')[-1]  # Extract version number from tag
-    from_tag = sys.argv[2] if len(sys.argv) > 2 else None
+    args = _parse_args(argv)
+    version = args.version.split('/')[-1]  # Extract version number from tag
+    from_tag = args.from_tag
+    ui_range = _ui_range_from_args(args)
 
     # Get API key from environment
     api_key = os.getenv('OPENAI_API_KEY')
@@ -313,8 +439,15 @@ def main():
         print("No commits found for release notes", file=sys.stderr)
         sys.exit(1)
 
+    # Frontend history; a failure here degrades to "unknown", never a failed release
+    try:
+        ui_log = get_ui_log(ui_range)
+    except UIHistoryError as e:
+        print(f"Ignoring frontend changes: {e}", file=sys.stderr)
+        ui_range, ui_log = None, None
+
     # Generate description
-    description = generate_release_description(git_log, version, api_key)
+    description = generate_release_description(git_log, version, api_key, ui_log)
 
     # Append installation/upgrade instructions
     installation_instructions = f"""
@@ -345,11 +478,7 @@ python -m lanscape --version
 
 For more details and troubleshooting, see the [README](https://github.com/mdennis281/LANscape/blob/main/README.md).
 """
-    pre_disclaimer = (
-        "> **NOTE:** The below summary is generated by AI, "
-        "it does not have context on frontend changes, "
-        "so it may not capture everything that changed."
-    )
+    pre_disclaimer = build_disclaimer(ui_range)
     # Print the complete release notes with final length check
     final_output = pre_disclaimer + "\n\n" + description + installation_instructions
 
