@@ -88,17 +88,20 @@ resilience = ResilienceConfig(
 
 ## Stage Types
 
-Seven stage types are available via [`StageType`](enums.md#stagetype):
+Eight stage types are available via [`StageType`](enums.md#stagetype):
 
 | StageType | Category | Description | Config Model |
 |-----------|----------|-------------|--------------|
 | `ICMP_DISCOVERY` | IPv4 Discovery | ICMP echo requests (ping) | [`ICMPDiscoveryStageConfig`](#icmpdiscoverystageconfig) |
 | `ARP_DISCOVERY` | IPv4 Discovery | Scapy ARP broadcast (IPv4 only, requires elevated privileges) | [`ARPDiscoveryStageConfig`](#arpdiscoverystageconfig) |
+| `ARP_QUERY` | IPv4 Discovery | **Beta.** Read the OS ARP table, send nothing (local IPv4 only) | [`ARPQueryStageConfig`](#arpquerystageconfig) |
 | `POKE_ARP_DISCOVERY` | IPv4 Discovery | TCP poke → ARP/NDP cache check | [`PokeARPDiscoveryStageConfig`](#pokearpdiscoverystageconfig) |
 | `ICMP_ARP_DISCOVERY` | IPv4 Discovery | ICMP ping → ARP/NDP cache fallback | [`ICMPARPDiscoveryStageConfig`](#icmparpdiscoverystageconfig) |
 | `IPV6_NDP_DISCOVERY` | IPv6 Discovery | Multicast NDP neighbor discovery | [`IPv6NDPDiscoveryStageConfig`](#ipv6ndpdiscoverystageconfig) |
 | `IPV6_MDNS_DISCOVERY` | IPv6 Discovery | mDNS service browsing (requires `zeroconf`) | [`IPv6MDNSDiscoveryStageConfig`](#ipv6mdnsdiscoverystageconfig) |
 | `PORT_SCAN` | Port Scan | TCP port scan with optional service identification | [`PortScanStageConfig`](#portscanstageconfig) |
+
+> **Beta stages:** a stage marked beta (`ScanStageMixin.beta = True`) works, but its behaviour and config may still change between releases. Use [`get_stage_availability()`](../scanner/scan-pipeline.md#checking-stage-availability) to see which stages are beta and which can run against a given subnet.
 
 ---
 
@@ -125,6 +128,18 @@ Each stage type has a dedicated Pydantic config model. Pass the model's fields a
 | `arp_config` | [`ArpConfig`](sub-configs.md#arpconfig) | `ArpConfig()` | ARP scan settings |
 | `hostname_config` | [`HostnameConfig`](sub-configs.md#hostnameconfig) | `HostnameConfig()` | Hostname resolution settings |
 | `t_cnt` | `int` | `cpu_count() × 6` | Thread count for discovery workers |
+
+### ARPQueryStageConfig
+
+`lanscape.ARPQueryStageConfig` · **beta**
+
+Reads the OS ARP table after one fresh refresh and adds the unicast IPv4 entries inside the target — no packets are sent, so put it after a stage that primes the table (or rely on normal traffic). See [ARP Query](../scanner/scan-pipeline.md#arp-query-beta).
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `neighbor_table_config` | [`NeighborTableConfig`](sub-configs.md#neighbortableconfig) | `NeighborTableConfig()` | Neighbor table refresh settings — the stage waits up to `refresh_interval + command_timeout` for one fresh snapshot |
+| `hostname_config` | [`HostnameConfig`](sub-configs.md#hostnameconfig) | `HostnameConfig()` | Hostname resolution settings |
+| `t_cnt` | `int` | `cpu_count() × 4` | Thread count for metadata resolution |
 
 ### PokeARPDiscoveryStageConfig
 
@@ -200,6 +215,7 @@ Each address-enumerating stage has a `MAX_SUBNET_SIZE` class constant that caps 
 |-------|-------------------|
 | `ICMP_DISCOVERY` | 25,000 IPs |
 | `ARP_DISCOVERY` | 25,000 IPs |
+| `ARP_QUERY` | No limit (reads the ARP table, not IP-enumeration) |
 | `POKE_ARP_DISCOVERY` | 128,000 IPs |
 | `ICMP_ARP_DISCOVERY` | 25,000 IPs |
 | `IPV6_NDP_DISCOVERY` | No limit (passive, not IP-enumeration) |

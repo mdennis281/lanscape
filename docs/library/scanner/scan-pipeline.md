@@ -30,6 +30,8 @@ ScanContext (shared state)
 | `ScanPipeline` | `lanscape.ScanPipeline` | Sequential stage executor with automatic stage guards |
 | `StageEvalContext` | `lanscape.StageEvalContext` | Environment context used by stage guards to decide whether to run or skip |
 | `build_stages()` | `lanscape.build_stages` | Factory that builds stage instances from a `PipelineConfig` |
+| `get_stage_availability()` | `lanscape.get_stage_availability` | Report which stage types can run against a subnet (see [Checking stage availability](#checking-stage-availability)) |
+| `STAGE_CLASSES` | `lanscape.STAGE_CLASSES` | `Dict[StageType, Type[ScanStageMixin]]` — the stage class for every stage type |
 
 ---
 
@@ -37,7 +39,7 @@ ScanContext (shared state)
 
 `lanscape.StageEvalContext`
 
-A Pydantic model that captures environment facts about the target subnet. The pipeline passes this to each stage's `can_execute()` guard so stages can decide whether they apply.
+A Pydantic model that captures environment facts about the target subnet. The pipeline passes this to each stage's `can_execute()` guard (which delegates to the `check_availability()` classmethod) so stages can decide whether they apply.
 
 ### Fields
 
@@ -97,6 +99,12 @@ Subclasses must define:
 | `stage_type` | [`StageType`](../config/enums.md#stagetype) | Identifies the stage kind |
 | `stage_name` | `str` | Human-readable name (e.g. `"ICMP Discovery"`) |
 
+Optional:
+
+| Attribute | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `beta` | `ClassVar[bool]` | `False` | Marks the stage as **beta**: it works, but its behaviour may still change between releases. Reported by [`get_stage_availability()`](#checking-stage-availability) so a UI can label it. |
+
 ### Properties
 
 | Property | Type | Description |
@@ -114,7 +122,8 @@ Subclasses must define:
 | `stage_progress() -> StageProgress` | Return an immutable progress snapshot |
 | `run(context)` | Entry-point called by `ScanPipeline` — wraps `execute()` with bookkeeping |
 | `execute(context)` | **Abstract.** Implement your stage logic here. |
-| `can_execute(eval_ctx) -> str \| None` | Return `None` to allow execution, or a reason string to skip. Default: always allows. |
+| `check_availability(eval_ctx) -> str \| None` | **Classmethod.** Return `None` if this stage type can run, or a reason string to skip. Default: always allows. Override this to add a skip guard. |
+| `can_execute(eval_ctx) -> str \| None` | Instance guard called by `ScanPipeline`. Delegates to `check_availability()`. |
 | `mark_skipped(reason)` | Mark the stage as skipped without executing it |
 | `terminate()` | Request graceful stop by setting `running = False` |
 
@@ -217,8 +226,34 @@ ScanPipeline(
 |-------|-----------|-------------|
 | `ICMPDiscoveryStage` | `ICMP_DISCOVERY` | ICMP echo requests (ping) |
 | `ARPDiscoveryStage` | `ARP_DISCOVERY` | Scapy ARP broadcast (IPv4 only) |
+| `ARPQueryStage` | `ARP_QUERY` | **Beta.** Reads the OS ARP table — sends no packets |
 | `PokeARPDiscoveryStage` | `POKE_ARP_DISCOVERY` | TCP poke → ARP/NDP cache lookup |
 | `ICMPARPDiscoveryStage` | `ICMP_ARP_DISCOVERY` | ICMP ping → ARP/NDP cache fallback |
+
+#### ARP Query (beta)
+
+`ARPQueryStage` never probes. It assumes the OS ARP table is already primed, either by an earlier discovery stage (ICMP, poke) or by normal traffic on the network. It:
+
+1. waits for one fresh refresh of the neighbor table (via the shared `NeighborTableService`),
+2. keeps every unicast IPv4 entry that falls inside the target (CIDR network/broadcast addresses excluded, except for /31 and /32),
+3. adds each new entry as a device and resolves its metadata (hostname, manufacturer).
+
+It runs on local IPv4 targets only, and unlike `ARPDiscoveryStage` it doesn't need raw-ARP support. Neighbor-table fetch failures are reported as `RESILIENCE` warnings. Put it after a priming stage:
+
+```python
+from lanscape import PipelineConfig, StageConfig, StageType
+
+cfg = PipelineConfig(
+    subnet="192.168.1.0/24",
+    stages=[
+        StageConfig(stage_type=StageType.POKE_ARP_DISCOVERY),  # primes the ARP table
+        StageConfig(stage_type=StageType.ARP_QUERY),           # picks up anything else in it
+        StageConfig(stage_type=StageType.PORT_SCAN),
+    ],
+)
+```
+
+Config: [`ARPQueryStageConfig`](../config/pipeline-config.md#arpquerystageconfig).
 
 ### IPv6 Discovery Stages
 
@@ -239,7 +274,7 @@ All built-in stage classes are importable from the top-level package:
 
 ```python
 from lanscape import (
-    ICMPDiscoveryStage, ARPDiscoveryStage,
+    ICMPDiscoveryStage, ARPDiscoveryStage, ARPQueryStage,
     PokeARPDiscoveryStage, ICMPARPDiscoveryStage,
     IPv6NDPDiscoveryStage, IPv6MDNSDiscoveryStage,
     PortScanStage,
@@ -248,12 +283,13 @@ from lanscape import (
 
 ### Stage Guards
 
-Each built-in discovery stage overrides `can_execute()` to skip itself when the target subnet doesn't match its requirements. The pipeline evaluates these guards automatically — you don't need to filter stages manually.
+Each built-in discovery stage overrides `check_availability()` to skip itself when the target subnet doesn't match its requirements. The pipeline evaluates these guards automatically — you don't need to filter stages manually.
 
 | Stage | Skips when | Reason |
 |-------|-----------|--------|
 | `ICMPDiscoveryStage` | *(never skips)* | Pings IPv4 and IPv6 targets (ICMPv6 echo for IPv6) |
 | `ARPDiscoveryStage` | IPv6 subnet, non-local subnet, or ARP unsupported | ARP requires local IPv4 + elevated privileges |
+| `ARPQueryStage` | IPv6 subnet or non-local subnet | ARP query requires local IPv4 |
 | `PokeARPDiscoveryStage` | IPv6 subnet or non-local subnet | Poke+ARP requires local IPv4 |
 | `ICMPARPDiscoveryStage` | Non-local subnet | ICMP+ARP requires a local subnet (IPv6 reads the NDP neighbor table instead of the ARP cache) |
 | `IPv6NDPDiscoveryStage` | IPv4 subnet | NDP discovery is IPv6-only |
@@ -284,6 +320,37 @@ for stage in scan.results.get_metadata().stages:
         print(f"Skipped: {stage.stage_name} — {stage.skip_reason}")
 ```
 
+### Checking stage availability
+
+`lanscape.get_stage_availability` · `lanscape.StageAvailability`
+
+```python
+get_stage_availability(subnet: str) -> List[StageAvailability]
+```
+
+Runs every stage type's `check_availability()` guard against a subnet without building any stage, so it is cheap enough to call whenever the subnet changes (the UI uses it, via [`tools.stage_availability`](../websocket-server.md#toolsstage_availability), to disable stages that would be skipped). It returns one [`StageAvailability`](../models/overview.md#stageavailability) per `StageType`, in enum order.
+
+```python
+from lanscape import get_stage_availability
+
+for a in get_stage_availability("192.168.1.0/24"):
+    print(a.stage_type.value, a.available, a.beta, a.reason)
+# icmp_discovery True False None
+# arp_discovery False False ARP not supported on this system
+# arp_query True True None
+# ...
+# ipv6_ndp_discovery False False NDP discovery is IPv6-only
+```
+
+To check a single class directly, call its classmethod with a [`StageEvalContext`](#stageevalcontext):
+
+```python
+from lanscape import STAGE_CLASSES, StageEvalContext, StageType
+
+ctx = StageEvalContext.build("192.168.1.0/24")
+reason = STAGE_CLASSES[StageType.ARP_QUERY].check_availability(ctx)  # None → can run
+```
+
 ---
 
 ## Creating Custom Stages
@@ -293,7 +360,7 @@ Subclass `ScanStageMixin` to build your own stage. The minimum requirements are:
 1. Set `stage_type` and `stage_name` class attributes
 2. Implement `execute(context: ScanContext)`
 3. Use `self.total`, `self.increment()`, and `self.running` for progress tracking
-4. Optionally override `can_execute(eval_ctx)` to add a skip guard
+4. Optionally override the `check_availability(cls, eval_ctx)` classmethod to add a skip guard (`can_execute()` delegates to it, and `get_stage_availability()` reads it)
 
 ```python
 from lanscape import ScanStageMixin, ScanContext, StageType, StageEvalContext
@@ -311,7 +378,8 @@ class BannerGrabStage(ScanStageMixin):
         self.ports = ports
         self.timeout = timeout
 
-    def can_execute(self, eval_ctx: StageEvalContext) -> Optional[str]:
+    @classmethod
+    def check_availability(cls, eval_ctx: StageEvalContext) -> Optional[str]:
         # Example: skip banner grabbing on IPv6 subnets
         if eval_ctx.is_ipv6:
             return "Banner grabbing not supported on IPv6"
@@ -516,8 +584,9 @@ estimates = get_all_estimates({
 
 | Stage category | Unit | Meaning |
 |----------------|------|---------|
-| IPv4 discovery (`ICMP_*`, `ARP_*`, `POKE_*`) | per IP | Worst-case seconds to probe one IP (all attempts timed out) |
+| IPv4 discovery (`ICMP_*`, `ARP_DISCOVERY`, `POKE_*`) | per IP | Worst-case seconds to probe one IP (all attempts timed out) |
 | IPv6 discovery (`IPV6_NDP_*`, `IPV6_MDNS_*`) | fixed | Fixed overhead for the whole stage |
+| `ARP_QUERY` | fixed | One neighbor-table refresh: `refresh_interval + command_timeout` |
 | `PORT_SCAN` | per device | Worst-case seconds to scan one device (all ports batched by thread count) |
 
 To estimate total scan duration, multiply by subnet size (for discovery) or alive device count (for port scan), then divide by the stage's `t_cnt` thread count.
