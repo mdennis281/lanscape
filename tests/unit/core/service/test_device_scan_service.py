@@ -124,6 +124,32 @@ class TestDeviceScanServiceErrorPropagation:
         assert device.service_info == []
 
 
+class TestDeviceRescanService:
+    """A port scanned again (e.g. by an appended stage) replaces its service result."""
+
+    def test_rescan_replaces_previous_service(self, device: Device, cfg: ServiceScanConfig):
+        """The newest result wins; no duplicate port or ServiceInfo is kept."""
+        first = ServiceScanResult(service="Unknown", probes_sent=1, probes_received=0)
+        second = ServiceScanResult(service="HTTPS", probes_sent=3, probes_received=2)
+        with patch("lanscape.core.net_tools.device.scan_service", side_effect=[first, second]):
+            device.scan_service(443, cfg)
+            device.scan_service(443, cfg)
+
+        assert device.services == {"HTTPS": [443]}
+        assert [(s.port, s.service) for s in device.service_info] == [(443, "HTTPS")]
+
+    def test_rescan_keeps_other_ports(self, device: Device, cfg: ServiceScanConfig):
+        """Replacing one port's result leaves other ports on the same service alone."""
+        http = ServiceScanResult(service="HTTP", probes_sent=1, probes_received=1)
+        with patch("lanscape.core.net_tools.device.scan_service", return_value=http):
+            device.scan_service(80, cfg)
+            device.scan_service(8080, cfg)
+            device.scan_service(80, cfg)
+
+        assert sorted(device.services["HTTP"]) == [80, 8080]
+        assert sorted(s.port for s in device.service_info) == [80, 8080]
+
+
 class TestMacSelector:
     """Tests for MacSelector.choose_mac resilience and correctness."""
 

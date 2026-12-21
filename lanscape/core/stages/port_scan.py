@@ -21,13 +21,25 @@ from lanscape.core.threadpool_retry import (
 log = logging.getLogger(__name__)
 
 
+def settings_key(cfg: PortScanStageConfig) -> str:
+    """Identify the settings that change a port scan's results.
+
+    The port list and thread counts are left out: the list is what gets
+    diffed, and thread counts change speed, not results.
+    """
+    return cfg.model_dump_json(
+        include={'port_scan_config', 'service_scan_config', 'scan_services'})
+
+
 class PortScanStage(ScanStageMixin):
     """Scan open ports and identify services on discovered devices.
 
-    Each device is scanned only for ports that have not been tested yet
-    (tracked via :meth:`ScanContext.get_scanned_ports`).  When a second
-    port-scan stage uses a larger port list, only the delta ports are
-    scanned — already-tested ports are skipped.
+    A port is skipped only when an earlier stage already tested it on the
+    same device **with the same result-affecting settings** (port-scan
+    config, service-scan config, whether services are scanned; see
+    :func:`settings_key`). So a later stage with a larger port list scans
+    just the new ports, while a stage with different settings rescans
+    everything. A rescanned port's service result replaces the old one.
     """
 
     stage_type = StageType.PORT_SCAN
@@ -47,15 +59,18 @@ class PortScanStage(ScanStageMixin):
     def execute(self, context: ScanContext) -> None:
         all_ports = set(int(p) for p in PortManager().get_port_list(self.cfg.port_list).keys())
 
-        # Build per-device list of ports not yet tested
+        key = settings_key(self.cfg)
+
+        # Per device: ports not yet tested with these settings
         device_port_map: list[tuple[Device, list[int]]] = []
         for device in context.devices:
-            new_ports = sorted(all_ports - context.get_scanned_ports(device.ip))
+            new_ports = sorted(all_ports - context.get_scanned_ports(device.ip, key))
             if new_ports:
                 device_port_map.append((device, new_ports))
 
         if not device_port_map:
-            self.log.info("No unscanned ports — skipping port scan")
+            self.log.info(
+                "Every port already scanned with these settings — skipping port scan")
             return
 
         self.total = sum(len(ports) for _, ports in device_port_map)
@@ -139,7 +154,7 @@ class PortScanStage(ScanStageMixin):
             executor.shutdown(cancel_futures=True, wait=False)
 
         device.stage = 'complete'
-        context.mark_port_scanned(device.ip, set(ports))
+        context.mark_port_scanned(device.ip, set(ports), settings_key(self.cfg))
 
     @job_tracker
     def _test_port(self, device: Device, port: int) -> bool:

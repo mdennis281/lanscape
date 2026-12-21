@@ -4,8 +4,10 @@
 from unittest.mock import patch, MagicMock
 
 from lanscape.core.scan_context import ScanContext
-from lanscape.core.stages.port_scan import PortScanStage
-from lanscape.core.scan_config import PipelineConfig, StageConfig, PortScanStageConfig
+from lanscape.core.stages.port_scan import PortScanStage, settings_key
+from lanscape.core.scan_config import (
+    PipelineConfig, StageConfig, PortScanStageConfig, PortScanConfig,
+)
 from lanscape.core.models.enums import StageType
 from lanscape.core.net_tools.device import Device
 from lanscape.core.subnet_scan import SubnetScanner
@@ -15,8 +17,12 @@ from lanscape.core.subnet_scan import SubnetScanner
 # PortScanStage – per-port delta tracking
 # ---------------------------------------------------------------------------
 
+# Ports marked by an earlier stage with default settings
+DEFAULT_KEY = settings_key(PortScanStageConfig())
+
+
 class TestPortScanDeltaPorts:
-    """Verify that appending a port scan stage only scans NEW ports."""
+    """Appending a port scan stage skips ports already tested with the same settings."""
 
     def _make_device(self, ip: str) -> MagicMock:
         dev = MagicMock()
@@ -35,7 +41,7 @@ class TestPortScanDeltaPorts:
         ctx.add_device(dev)
 
         # Mark both ports as already scanned
-        ctx.mark_port_scanned("10.0.0.1", {80, 443})
+        ctx.mark_port_scanned("10.0.0.1", {80, 443}, DEFAULT_KEY)
 
         stage = PortScanStage(PortScanStageConfig(port_list='small'))
         stage.run(ctx)
@@ -57,7 +63,7 @@ class TestPortScanDeltaPorts:
         ctx.add_device(dev)
 
         # Ports already scanned from the first stage
-        ctx.mark_port_scanned("10.0.0.1", {80, 443})
+        ctx.mark_port_scanned("10.0.0.1", {80, 443}, DEFAULT_KEY)
 
         stage = PortScanStage(PortScanStageConfig(port_list='large'))
         stage.execute(ctx)
@@ -105,7 +111,7 @@ class TestPortScanDeltaPorts:
         ctx.add_device(dev2)
 
         # dev1 already had 80 scanned, dev2 is fresh
-        ctx.mark_port_scanned("10.0.0.1", {80})
+        ctx.mark_port_scanned("10.0.0.1", {80}, DEFAULT_KEY)
 
         stage = PortScanStage(PortScanStageConfig(port_list='large'))
         stage.execute(ctx)
@@ -122,6 +128,59 @@ class TestPortScanDeltaPorts:
 
         _, dev2_ports, _ = job_map["10.0.0.2"].args
         assert sorted(dev2_ports) == [80, 443, 8080]
+
+    @patch('lanscape.core.stages.port_scan.PortManager')
+    @patch('lanscape.core.stages.port_scan.ThreadPoolRetryManager')
+    def test_different_settings_rescan_scanned_ports(self, mock_retry_mgr_cls, mock_pm_cls):
+        """A stage with different scan settings rescans ports an earlier stage tested."""
+        mock_pm_cls.return_value.get_port_list.return_value = {80: '', 443: ''}
+
+        ctx = ScanContext("10.0.0.0/24")
+        ctx.add_device(self._make_device("10.0.0.1"))
+        first = PortScanStageConfig(port_list='small')
+        ctx.mark_port_scanned("10.0.0.1", {80, 443}, settings_key(first))
+
+        second = first.model_copy(update={
+            'port_scan_config': PortScanConfig(timeout=9.5, retries=3),
+        })
+        assert settings_key(second) != settings_key(first)
+        stage = PortScanStage(second)
+        stage.execute(ctx)
+
+        assert stage.total == 2
+        jobs = mock_retry_mgr_cls.return_value.execute_all.call_args[0][0]
+        _, ports_arg, _ = jobs[0].args
+        assert ports_arg == [80, 443]
+
+    @patch('lanscape.core.stages.port_scan.PortManager')
+    def test_same_settings_skip_after_real_scan(self, mock_pm_cls):
+        """End to end: running an identical stage twice scans each port once."""
+        mock_pm_cls.return_value.get_port_list.return_value = {80: '', 443: ''}
+        ctx = ScanContext("10.0.0.0/24")
+        dev = Device(ip="10.0.0.1", alive=True)
+        ctx.add_device(dev)
+        cfg = PortScanStageConfig(port_list='small', scan_services=False)
+
+        with patch.object(Device, 'test_port', return_value=False) as test_port:
+            PortScanStage(cfg).run(ctx)
+            assert test_port.call_count == 2
+            PortScanStage(cfg).run(ctx)
+            assert test_port.call_count == 2  # identical settings: skipped
+
+            rescan = cfg.model_copy(update={'scan_services': True})
+            PortScanStage(rescan).run(ctx)
+            assert test_port.call_count == 4  # settings changed: rescanned
+
+    def test_thread_counts_do_not_change_settings_key(self):
+        """Speed knobs don't force a rescan; result-affecting settings do."""
+        base = PortScanStageConfig(port_list='small')
+        faster = base.model_copy(update={'t_cnt_device': 99, 't_cnt_port': 999})
+        bigger_list = base.model_copy(update={'port_list': 'large'})
+        no_services = base.model_copy(update={'scan_services': False})
+
+        assert settings_key(base) == settings_key(faster)
+        assert settings_key(base) == settings_key(bigger_list)
+        assert settings_key(base) != settings_key(no_services)
 
     def test_scan_device_resets_progress(self):
         """_scan_device resets ports_scanned and sets ports_to_scan for UI progress."""
