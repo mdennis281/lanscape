@@ -79,7 +79,23 @@ if ($UIBranch -eq "main") {
         exit 1
     }
 
-    gh workflow run release-trigger-tag-push.yml --field "version=$Version" --field "ui_branch=$UIBranch"
+    # The workflow tags the commit it runs on, so dispatch it on THIS branch
+    # (without --ref it runs on the default branch and tags main instead).
+    $Branch = git rev-parse --abbrev-ref HEAD
+    if ($Branch -eq "HEAD") {
+        Write-Host "ERROR: detached HEAD. Check out the branch to release first."
+        exit 1
+    }
+    git fetch --quiet origin $Branch
+    $LocalSha = git rev-parse HEAD
+    $RemoteSha = git rev-parse "origin/$Branch" 2>$null
+    if ($LocalSha -ne $RemoteSha) {
+        Write-Host "ERROR: local $Branch doesn't match origin/$Branch. Push (or pull) first,"
+        Write-Host "       so the tag lands on the commit you're looking at."
+        exit 1
+    }
+
+    gh workflow run release-trigger-tag-push.yml --ref $Branch --field "version=$Version" --field "ui_branch=$UIBranch"
 
     if ($LASTEXITCODE -ne 0) {
         Write-Host "ERROR: Failed to trigger workflow. Ensure you are authenticated: gh auth login"

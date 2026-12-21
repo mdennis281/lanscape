@@ -101,7 +101,21 @@ else
         exit 1
     fi
 
-    gh workflow run release-trigger-tag-push.yml --field "version=$VERSION" --field "ui_branch=$UI_BRANCH"
+    # The workflow tags the commit it runs on, so dispatch it on THIS branch
+    # (without --ref it runs on the default branch and tags main instead).
+    BRANCH=$(git rev-parse --abbrev-ref HEAD)
+    if [ "$BRANCH" = "HEAD" ]; then
+        echo "ERROR: detached HEAD. Check out the branch to release first."
+        exit 1
+    fi
+    git fetch --quiet origin "$BRANCH"
+    if [ "$(git rev-parse HEAD)" != "$(git rev-parse "origin/$BRANCH" 2>/dev/null)" ]; then
+        echo "ERROR: local $BRANCH doesn't match origin/$BRANCH. Push (or pull) first,"
+        echo "       so the tag lands on the commit you're looking at."
+        exit 1
+    fi
+
+    gh workflow run release-trigger-tag-push.yml --ref "$BRANCH"         --field "version=$VERSION" --field "ui_branch=$UI_BRANCH"
 
     echo ""
     echo "Workflow dispatched successfully!"
