@@ -41,6 +41,7 @@ from lanscape.core.scan_config import (
     ServiceScanStrategy,
     ICMPDiscoveryStageConfig,
     ARPDiscoveryStageConfig,
+    ARPQueryStageConfig,
     PokeARPDiscoveryStageConfig,
     ICMPARPDiscoveryStageConfig,
     IPv6NDPDiscoveryStageConfig,
@@ -83,6 +84,18 @@ _PRESETS: Dict[StageType, Dict[StagePreset, object]] = {
         StagePreset.BALANCED: ARPDiscoveryStageConfig(),
         StagePreset.ACCURATE: ARPDiscoveryStageConfig(
             arp_config=ArpConfig(attempts=3, timeout=3.0),
+            hostname_config=HostnameConfig(retries=2, retry_delay=2.0),
+        ),
+    },
+
+    StageType.ARP_QUERY: {
+        StagePreset.FAST: ARPQueryStageConfig(
+            neighbor_table_config=NeighborTableConfig(refresh_interval=1.0, command_timeout=3.0),
+            hostname_config=HostnameConfig(retries=0, retry_delay=0),
+        ),
+        StagePreset.BALANCED: ARPQueryStageConfig(),
+        StagePreset.ACCURATE: ARPQueryStageConfig(
+            neighbor_table_config=NeighborTableConfig(refresh_interval=3.0, command_timeout=8.0),
             hostname_config=HostnameConfig(retries=2, retry_delay=2.0),
         ),
     },

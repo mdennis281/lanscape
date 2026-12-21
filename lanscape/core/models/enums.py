@@ -35,6 +35,7 @@ class StageType(str, Enum):
     """Type identifier for each composable scan stage."""
     ICMP_DISCOVERY = "icmp_discovery"
     ARP_DISCOVERY = "arp_discovery"
+    ARP_QUERY = "arp_query"
     POKE_ARP_DISCOVERY = "poke_arp_discovery"
     ICMP_ARP_DISCOVERY = "icmp_arp_discovery"
     IPV6_NDP_DISCOVERY = "ipv6_ndp_discovery"

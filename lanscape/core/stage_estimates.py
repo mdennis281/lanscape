@@ -19,6 +19,7 @@ from lanscape.core.scan_config import (
     STAGE_CONFIG_REGISTRY,
     ICMPDiscoveryStageConfig,
     ARPDiscoveryStageConfig,
+    ARPQueryStageConfig,
     PokeARPDiscoveryStageConfig,
     ICMPARPDiscoveryStageConfig,
     IPv6NDPDiscoveryStageConfig,
@@ -37,6 +38,12 @@ def _arp_estimate(cfg: ARPDiscoveryStageConfig) -> float:
     """Worst-case per-IP: all ARP attempts timeout."""
     ac = cfg.arp_config
     return ac.attempts * ac.timeout
+
+
+def _arp_query_estimate(cfg: ARPQueryStageConfig) -> float:
+    """Fixed cost: wait for one neighbor-table refresh (interval + fetch)."""
+    ntc = cfg.neighbor_table_config
+    return ntc.refresh_interval + ntc.command_timeout
 
 
 def _poke_arp_estimate(cfg: PokeARPDiscoveryStageConfig) -> float:
@@ -83,6 +90,7 @@ def _port_scan_estimate(cfg: PortScanStageConfig) -> float:
 _ESTIMATORS = {
     StageType.ICMP_DISCOVERY: _icmp_estimate,
     StageType.ARP_DISCOVERY: _arp_estimate,
+    StageType.ARP_QUERY: _arp_query_estimate,
     StageType.POKE_ARP_DISCOVERY: _poke_arp_estimate,
     StageType.ICMP_ARP_DISCOVERY: _icmp_arp_estimate,
     StageType.IPV6_NDP_DISCOVERY: _ipv6_ndp_estimate,
@@ -95,7 +103,7 @@ def estimate_stage_time(stage_type: StageType, config: dict) -> float:
     """Return estimated seconds for one unit of work.
 
     For IPv4 discovery stages this is one IP.
-    For IPv6 stages this is the fixed overhead.
+    For IPv6 stages and ARP query this is the fixed overhead.
     For port scan this is one device.
 
     Parameters

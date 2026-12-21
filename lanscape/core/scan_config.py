@@ -318,6 +318,18 @@ class PokeARPDiscoveryStageConfig(ConfigBase):
     t_cnt: int = min((os.cpu_count() or 4) * 25, 200)
 
 
+class ARPQueryStageConfig(ConfigBase):
+    """Config for the ARP query stage: read the OS ARP table, send nothing.
+
+    Assumes the table is already primed (by an earlier ICMP/poke stage or
+    normal traffic). No IP enumeration, so no subnet-size limit.
+    """
+    MAX_SUBNET_SIZE: ClassVar[Optional[int]] = None
+    neighbor_table_config: NeighborTableConfig = Field(default_factory=NeighborTableConfig)
+    hostname_config: HostnameConfig = Field(default_factory=HostnameConfig)
+    t_cnt: int = (os.cpu_count() or 4) * 4
+
+
 class ICMPARPDiscoveryStageConfig(ConfigBase):
     """Config for the ICMP→ARP cache discovery stage."""
     MAX_SUBNET_SIZE: ClassVar[Optional[int]] = 25_000
@@ -360,6 +372,7 @@ class PortScanStageConfig(ConfigBase):
 STAGE_CONFIG_REGISTRY: Dict[StageType, type] = {
     StageType.ICMP_DISCOVERY: ICMPDiscoveryStageConfig,
     StageType.ARP_DISCOVERY: ARPDiscoveryStageConfig,
+    StageType.ARP_QUERY: ARPQueryStageConfig,
     StageType.POKE_ARP_DISCOVERY: PokeARPDiscoveryStageConfig,
     StageType.ICMP_ARP_DISCOVERY: ICMPARPDiscoveryStageConfig,
     StageType.IPV6_NDP_DISCOVERY: IPv6NDPDiscoveryStageConfig,

@@ -26,6 +26,16 @@ class StageEvalContext(BaseModel):
     )
 
 
+class StageAvailability(BaseModel):
+    """Whether a stage type can run for a given subnet on this system."""
+    stage_type: StageType = Field(description="Stage type identifier")
+    beta: bool = Field(description="Experimental stage; behaviour may still change")
+    available: bool = Field(description="Whether the stage can run for this subnet")
+    reason: Optional[str] = Field(
+        default=None, description="Why the stage can't run (None when available)"
+    )
+
+
 class StageProgress(BaseModel):
     """Progress snapshot for a single scan stage."""
     stage_name: str = Field(description="Human-readable stage name")
