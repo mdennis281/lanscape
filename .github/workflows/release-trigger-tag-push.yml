@@ -115,14 +115,16 @@ jobs:
           fi
 
   # Runs after the UI build so the notes know which lanscape-ui commit shipped.
+  # Still runs if that build failed, without a ui_sha (notes fall back to
+  # "no frontend context"), so a UI failure never drops the GitHub release.
   create-release:
     needs: [create-tag, determine-release, trigger-ui-build]
-    if: ${{ always() && needs.determine-release.outputs.should_create_release == 'true' && needs.trigger-ui-build.result == 'success' }}
+    if: ${{ always() && needs.determine-release.outputs.should_create_release == 'true' }}
     uses: ./.github/workflows/release-create-github.yml
     with:
       version: ${{ needs.determine-release.outputs.clean_version }}
       tag_name: ${{ needs.create-tag.outputs.tag_name }}
-      ui_sha: ${{ needs.trigger-ui-build.outputs.ui_sha }}
+      ui_sha: ${{ needs.trigger-ui-build.result == 'success' && needs.trigger-ui-build.outputs.ui_sha || '' }}
     secrets:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 
