@@ -59,7 +59,8 @@ class IPv6NDPDiscoveryStage(ScanStageMixin):
         self._subnet_hint = subnet_hint
         self._neighbor_svc: Optional[NeighborTableService] = None
 
-    def can_execute(self, eval_ctx: StageEvalContext) -> Optional[str]:
+    @classmethod
+    def check_availability(cls, eval_ctx: StageEvalContext) -> Optional[str]:
         if not eval_ctx.is_ipv6:
             return "NDP discovery is IPv6-only"
         return None
@@ -247,7 +248,8 @@ class IPv6MDNSDiscoveryStage(ScanStageMixin):
         super().__init__()
         self.cfg = cfg
 
-    def can_execute(self, eval_ctx: StageEvalContext) -> Optional[str]:
+    @classmethod
+    def check_availability(cls, eval_ctx: StageEvalContext) -> Optional[str]:
         if not eval_ctx.is_ipv6:
             return "mDNS discovery is IPv6-only"
         return None

@@ -567,6 +567,34 @@ Check if ARP scanning is available on the current system.
 
 ---
 
+#### `tools.stage_availability`
+
+Report, for every stage type, whether it can run against a subnet and whether it is beta. Uses the same guards the pipeline applies before each stage, so the UI can disable stages that would only be skipped (e.g. `arp_discovery` on a system without raw ARP). See [Checking stage availability](scanner/scan-pipeline.md#checking-stage-availability).
+
+| Param | Type | Required | Description |
+|-------|------|----------|-------------|
+| `subnet` | `string` | yes | Target subnet — any format accepted by `scan.start` |
+
+**Response data:** one [StageAvailability](models/overview.md#stageavailability) per stage type:
+
+```json
+{
+  "stages": [
+    { "stage_type": "icmp_discovery", "beta": false, "available": true, "reason": null },
+    { "stage_type": "arp_query", "beta": true, "available": true, "reason": null },
+    { "stage_type": "ipv6_ndp_discovery", "beta": false, "available": false, "reason": "NDP discovery is IPv6-only" }
+  ]
+}
+```
+
+On failure (missing `subnet` or an evaluation error):
+
+```json
+{ "stages": [], "error": "subnet is required" }
+```
+
+---
+
 #### `tools.app_info`
 
 Get application name, version, and the active runtime arguments with their CLI metadata.

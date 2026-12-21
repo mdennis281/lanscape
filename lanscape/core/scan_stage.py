@@ -4,7 +4,7 @@ import logging
 import threading
 from abc import ABC, abstractmethod
 from time import time
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, ClassVar, Optional
 
 from lanscape.core.models.enums import StageType
 from lanscape.core.models.scan import StageEvalContext, StageProgress
@@ -24,6 +24,8 @@ class ScanStageMixin(ABC):
     stage_type: StageType
     stage_name: str
     counter_label: str = "items"
+    #: Experimental stage: works, but its behaviour may still change.
+    beta: ClassVar[bool] = False
 
     def __init__(self) -> None:
         self._total: int = 0
@@ -92,14 +94,23 @@ class ScanStageMixin(ABC):
 
     # ── Skip guard ──────────────────────────────────────────────────
 
-    def can_execute(self, _eval_ctx: StageEvalContext) -> Optional[str]:
-        """Return ``None`` if the stage can run, or a reason string to skip.
+    @classmethod
+    def check_availability(cls, _eval_ctx: StageEvalContext) -> Optional[str]:
+        """Return ``None`` if this stage type can run, or the reason it can't.
 
-        Subclasses override this to enforce pre-conditions (e.g. IPv4-only,
-        local subnet required).  The default implementation always allows
-        execution.
+        A classmethod so availability can be checked without building a
+        stage (and its subnet IP list), e.g. to grey out stages in a UI.
+        Subclasses override this to enforce pre-conditions (IPv4-only,
+        local subnet required, ...). The default always allows execution.
         """
         return None
+
+    def can_execute(self, eval_ctx: StageEvalContext) -> Optional[str]:
+        """Return ``None`` if the stage can run, or a reason string to skip.
+
+        Delegates to :meth:`check_availability`.
+        """
+        return type(self).check_availability(eval_ctx)
 
     def mark_skipped(self, reason: str) -> None:
         """Mark this stage as skipped without executing it."""

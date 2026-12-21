@@ -580,7 +580,7 @@ class TestPipelineConfig:
         defaults = get_stage_config_defaults()
 
         expected_types = {
-            'icmp_discovery', 'arp_discovery', 'poke_arp_discovery',
+            'icmp_discovery', 'arp_discovery', 'arp_query', 'poke_arp_discovery',
             'icmp_arp_discovery', 'ipv6_ndp_discovery',
             'ipv6_mdns_discovery', 'port_scan',
         }
@@ -617,7 +617,7 @@ class TestStagePresets:
         """get_stage_presets() returns presets for every registered stage."""
         presets = get_stage_presets()
         expected_types = {
-            'icmp_discovery', 'arp_discovery', 'poke_arp_discovery',
+            'icmp_discovery', 'arp_discovery', 'arp_query', 'poke_arp_discovery',
             'icmp_arp_discovery', 'ipv6_ndp_discovery',
             'ipv6_mdns_discovery', 'port_scan',
         }

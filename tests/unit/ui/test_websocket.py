@@ -265,6 +265,7 @@ class TestToolsHandler:
         assert "tools.subnet_test" in actions
         assert "tools.subnet_list" in actions
         assert "tools.stage_defaults" in actions
+        assert "tools.stage_availability" in actions
         assert "tools.arp_supported" in actions
         assert "tools.app_info" in actions
         assert "tools.update_check" in actions
@@ -347,6 +348,7 @@ class TestToolsHandler:
 
         assert "icmp_discovery" in result
         assert "arp_discovery" in result
+        assert "arp_query" in result
         assert "poke_arp_discovery" in result
         assert "icmp_arp_discovery" in result
         assert "ipv6_ndp_discovery" in result
@@ -363,6 +365,23 @@ class TestToolsHandler:
         assert "port_list" in port
         assert "port_scan_config" in port
         assert "service_scan_config" in port
+
+    def test_handle_stage_availability(self, tools_handler):
+        """Every stage type is reported with beta/available/reason fields."""
+        result = tools_handler.invoke("stage_availability", {"subnet": "192.168.1.0/24"})
+
+        stages = {s["stage_type"]: s for s in result["stages"]}
+        assert "arp_query" in stages and "port_scan" in stages
+        for entry in stages.values():
+            assert set(entry) == {"stage_type", "beta", "available", "reason"}
+            assert entry["available"] == (entry["reason"] is None)
+        assert stages["arp_query"]["beta"] is True
+        assert stages["port_scan"]["available"] is True
+
+    def test_handle_stage_availability_requires_subnet(self, tools_handler):
+        """No subnet: an error, not a guess."""
+        result = tools_handler.invoke("stage_availability", {})
+        assert result["stages"] == [] and result["error"]
 
     def test_handle_stage_presets(self, tools_handler):
         """Test getting stage presets."""

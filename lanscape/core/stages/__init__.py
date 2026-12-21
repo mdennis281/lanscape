@@ -11,6 +11,7 @@ from lanscape.core.stages.ipv6_discovery import (
     IPv6MDNSDiscoveryStage,
 )
 from lanscape.core.stages.port_scan import PortScanStage
+from lanscape.core.stages.arp_query import ARPQueryStage
 
 __all__ = [
     "ICMPDiscoveryStage",
@@ -20,4 +21,5 @@ __all__ = [
     "IPv6NDPDiscoveryStage",
     "IPv6MDNSDiscoveryStage",
     "PortScanStage",
+    "ARPQueryStage",
 ]

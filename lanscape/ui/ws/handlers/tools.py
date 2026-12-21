@@ -19,6 +19,7 @@ from lanscape.core.net_tools.subnet_utils import (
 )
 from lanscape.core.ip_parser import parse_ip_input, get_address_count
 from lanscape.core.auto_stages import recommend_stages
+from lanscape.core.stage_builder import get_stage_availability
 from lanscape.core.scan_config import get_stage_config_defaults
 from lanscape.core.stage_presets import get_stage_presets
 from lanscape.core.stage_estimates import estimate_stage_time
@@ -89,6 +90,7 @@ class ToolsHandler(BaseHandler):
         self.register('stage_defaults', self._handle_stage_defaults)
         self.register('stage_presets', self._handle_stage_presets)
         self.register('stage_estimate', self._handle_stage_estimate)
+        self.register('stage_availability', self._handle_stage_availability)
         self.register('arp_supported', self._handle_arp_supported)
         self.register('app_info', self._handle_app_info)
         self.register('update_check', self._handle_update_check)
@@ -248,6 +250,33 @@ class ToolsHandler(BaseHandler):
             return {'seconds': seconds}
         except Exception:
             return {'error': traceback.format_exc()}
+
+    def _handle_stage_availability(
+        self,
+        params: dict[str, Any],
+        _send_event: Optional[Callable] = None,
+    ) -> dict:
+        """
+        Report which stage types can run against a subnet, and which are beta.
+
+        Uses the same guards the pipeline applies before each stage, so the
+        UI can disable stages that would only be skipped.
+
+        Params:
+            subnet: The target subnet string
+
+        Returns:
+            Dict with 'stages': list of {stage_type, beta, available, reason}
+        """
+        subnet = self._get_param(params, 'subnet')
+        if not subnet:
+            return {'stages': [], 'error': 'subnet is required'}
+        try:
+            return {
+                'stages': [a.model_dump(mode='json') for a in get_stage_availability(subnet)],
+            }
+        except Exception:
+            return {'stages': [], 'error': traceback.format_exc()}
 
     def _handle_arp_supported(
         self,

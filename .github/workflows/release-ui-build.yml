@@ -21,6 +21,10 @@ on:
       UI_BUILD_PAT:
         description: "PAT with repo scope for cross-repo dispatch"
         required: true
+    outputs:
+      ui_sha:
+        description: "The exact lanscape-ui commit the bundled UI was built from"
+        value: ${{ jobs.build-ui.outputs.ui_sha }}
 
   workflow_dispatch:
     inputs:
@@ -46,7 +50,25 @@ permissions:
 jobs:
   build-ui:
     runs-on: ubuntu-latest
+    outputs:
+      ui_sha: ${{ steps.resolve.outputs.ui_sha }}
     steps:
+      # Pin the branch to a commit before dispatching, so the build and the
+      # release notes agree on exactly which UI commit ships with this version.
+      - name: Resolve lanscape-ui ref to a commit
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.UI_BUILD_PAT }}
+          UI_REF: ${{ inputs.ui_branch }}
+        run: |
+          UI_SHA=$(gh api "repos/mdennis281/lanscape-ui/commits/${UI_REF}" --jq .sha)
+          if ! [[ "$UI_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Could not resolve lanscape-ui ref '${UI_REF}' (got '${UI_SHA}')"
+            exit 1
+          fi
+          echo "Resolved lanscape-ui '${UI_REF}' -> ${UI_SHA}"
+          echo "ui_sha=${UI_SHA}" >> "$GITHUB_OUTPUT"
+
       - name: Trigger lanscape-ui build
         uses: peter-evans/repository-dispatch@v4
         with:
@@ -56,7 +78,7 @@ jobs:
           client-payload: |
             {
               "backend_version": "${{ inputs.version }}",
-              "ui_branch": "${{ inputs.ui_branch }}",
+              "ui_branch": "${{ steps.resolve.outputs.ui_sha }}",
               "is_prerelease": "${{ inputs.is_prerelease }}",
               "electron": "false"
             }
@@ -157,5 +179,6 @@ jobs:
           echo "|-----------|-------|" >> $GITHUB_STEP_SUMMARY
           echo "| Backend Version | \`${{ inputs.version }}\` |" >> $GITHUB_STEP_SUMMARY
           echo "| UI Branch | \`${{ inputs.ui_branch }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| UI Commit | \`${{ steps.resolve.outputs.ui_sha }}\` |" >> $GITHUB_STEP_SUMMARY
           echo "| Pre-release | ${{ inputs.is_prerelease }} |" >> $GITHUB_STEP_SUMMARY
           echo "| UI Run ID | \`${{ steps.wait.outputs.run_id }}\` |" >> $GITHUB_STEP_SUMMARY

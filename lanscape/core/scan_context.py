@@ -28,6 +28,8 @@ class ScanContext:
         self._device_ips: Set[str] = set()
         self._device_map: Dict[str, Device] = {}
         self._scanned_ports: Dict[str, Set[int]] = {}
+        # Same ports, split by the scan settings they were tested with
+        self._scanned_ports_by_key: Dict[tuple[str, str], Set[int]] = {}
 
         # Set by ScanPipeline before each stage executes so add_device can
         # record which stage discovered each device.
@@ -157,21 +159,39 @@ class ScanContext:
         with self._lock:
             return [d for d in self._devices if d.ip not in self._scanned_ports]
 
-    def get_scanned_ports(self, ip: str) -> Set[int]:
-        """Return the set of port numbers already tested for *ip*."""
+    def get_scanned_ports(self, ip: str, settings_key: str | None = None) -> Set[int]:
+        """Return the set of port numbers already tested for *ip*.
+
+        With *settings_key*, only ports tested with those exact scan
+        settings are returned; without it, every tested port is.
+        """
         with self._lock:
+            if settings_key is not None:
+                return set(self._scanned_ports_by_key.get((ip, settings_key), set()))
             return set(self._scanned_ports.get(ip, set()))
 
-    def mark_port_scanned(self, ip: str, ports: Set[int] | None = None) -> None:
+    def mark_port_scanned(
+        self,
+        ip: str,
+        ports: Set[int] | None = None,
+        settings_key: str | None = None,
+    ) -> None:
         """Mark an IP as having completed port scanning.
 
-        If *ports* is provided, the specific port numbers are recorded
-        so that future port-scan stages can skip already-tested ports.
+        If *ports* is provided, the specific port numbers are recorded so
+        that future port-scan stages can skip already-tested ports. Pass
+        *settings_key* to record which scan settings tested them, so a
+        later stage with different settings scans them again.
         """
         with self._lock:
             existing = self._scanned_ports.get(ip, set())
             if ports is not None:
                 existing = existing | ports
+                if settings_key is not None:
+                    key = (ip, settings_key)
+                    self._scanned_ports_by_key[key] = (
+                        self._scanned_ports_by_key.get(key, set()) | ports
+                    )
             self._scanned_ports[ip] = existing
 
     @property

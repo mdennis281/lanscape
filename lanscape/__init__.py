@@ -23,6 +23,7 @@ from lanscape.core.scan_config import (
     StageConfig,
     ICMPDiscoveryStageConfig,
     ARPDiscoveryStageConfig,
+    ARPQueryStageConfig,
     PokeARPDiscoveryStageConfig,
     ICMPARPDiscoveryStageConfig,
     IPv6NDPDiscoveryStageConfig,
@@ -35,7 +36,7 @@ from lanscape.core.stage_presets import StagePreset, get_stage_presets
 from lanscape.core.stage_estimates import estimate_stage_time, get_all_estimates
 from lanscape.core.auto_stages import recommend_stages, StageRecommendation
 
-from lanscape.core.models.scan import StageEvalContext
+from lanscape.core.models.scan import StageEvalContext, StageAvailability
 
 from lanscape.core.port_manager import PortManager, PortListSummary
 
@@ -95,7 +96,7 @@ from lanscape.core.models import (
 from lanscape.core.scan_stage import ScanStageMixin
 from lanscape.core.scan_context import ScanContext
 from lanscape.core.scan_pipeline import ScanPipeline
-from lanscape.core.stage_builder import build_stages
+from lanscape.core.stage_builder import build_stages, get_stage_availability, STAGE_CLASSES
 from lanscape.core.stages import (
     ICMPDiscoveryStage,
     ARPDiscoveryStage,
@@ -104,6 +105,7 @@ from lanscape.core.stages import (
     IPv6NDPDiscoveryStage,
     IPv6MDNSDiscoveryStage,
     PortScanStage,
+    ARPQueryStage,
 )
 
 # Webapp server for serving bundled React UI

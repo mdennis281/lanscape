@@ -4,6 +4,7 @@ import ipaddress
 import logging
 import socket
 import struct
+import threading
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from time import sleep
 from typing import List, Dict, Optional
@@ -183,6 +184,8 @@ class Device(BaseModel):
     found_with_stages: List[int] = []
 
     _log: logging.Logger = PrivateAttr(default_factory=lambda: logging.getLogger('Device'))
+    # Guards services/service_info: ports are service-scanned concurrently.
+    _service_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     @property
@@ -275,11 +278,26 @@ class Device(BaseModel):
             except RuntimeError as err:
                 self.caught_errors.append(DeviceError(err))
 
-        service_ports = self.services.get(result.service, [])
-        service_ports.append(port)
-        self.services[result.service] = service_ports
+        with self._service_lock:
+            # A later stage may rescan this port; its result replaces the old one.
+            self._forget_service(port)
+            self.services.setdefault(result.service, []).append(port)
+            self.service_info.append(self._service_info(port, result))
 
-        self.service_info.append(ServiceInfo(
+    def _forget_service(self, port: int) -> None:
+        """Drop any earlier service result for *port*. Caller holds the lock."""
+        for name in list(self.services):
+            remaining = [p for p in self.services[name] if p != port]
+            if remaining:
+                self.services[name] = remaining
+            else:
+                del self.services[name]
+        self.service_info[:] = [s for s in self.service_info if s.port != port]
+
+    @staticmethod
+    def _service_info(port: int, result: ServiceScanResult) -> ServiceInfo:
+        """Build the ServiceInfo record for one service-scan result."""
+        return ServiceInfo(
             port=port,
             service=result.service,
             request=result.request,
@@ -296,7 +314,7 @@ class Device(BaseModel):
                     is_tls=pr.is_tls,
                 ) for pr in result.all_responses
             ],
-        ))
+        )
 
     def get_mac(self):
         """Get the primary MAC address of the device."""

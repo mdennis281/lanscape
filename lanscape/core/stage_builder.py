@@ -1,10 +1,12 @@
 """Factory for building stage instances from pipeline configuration."""
 
-from typing import List
+from typing import Dict, List, Type
 
 from lanscape.core.scan_config import PipelineConfig
 from lanscape.core.scan_stage import ScanStageMixin
+from lanscape.core.scan_pipeline import build_eval_context
 from lanscape.core.models.enums import StageType
+from lanscape.core.models.scan import StageAvailability
 from lanscape.core.ip_parser import parse_ip_input, get_address_count
 from lanscape.core.stages.discovery import (
     ICMPDiscoveryStage,
@@ -17,6 +19,7 @@ from lanscape.core.stages.ipv6_discovery import (
     IPv6MDNSDiscoveryStage,
 )
 from lanscape.core.stages.port_scan import PortScanStage
+from lanscape.core.stages.arp_query import ARPQueryStage
 
 # Stage types that enumerate the subnet IP list (IPv4 only)
 _IPV4_ENUM_STAGES = {
@@ -35,6 +38,36 @@ _IPV4_DISCOVERY_MAP: dict = {
 }
 
 
+# Every stage class, by type
+STAGE_CLASSES: Dict[StageType, Type[ScanStageMixin]] = {
+    **_IPV4_DISCOVERY_MAP,
+    StageType.ARP_QUERY: ARPQueryStage,
+    StageType.IPV6_NDP_DISCOVERY: IPv6NDPDiscoveryStage,
+    StageType.IPV6_MDNS_DISCOVERY: IPv6MDNSDiscoveryStage,
+    StageType.PORT_SCAN: PortScanStage,
+}
+
+
+def get_stage_availability(subnet: str) -> List[StageAvailability]:
+    """Report, for every stage type, whether it can run against *subnet*.
+
+    Runs the same guards the pipeline uses to skip stages, without building
+    any stage, so it is cheap enough to call whenever the subnet changes.
+    """
+    eval_ctx = build_eval_context(subnet)
+    result: List[StageAvailability] = []
+    for stage_type in StageType:
+        cls = STAGE_CLASSES[stage_type]
+        reason = cls.check_availability(eval_ctx)
+        result.append(StageAvailability(
+            stage_type=stage_type,
+            beta=cls.beta,
+            available=reason is None,
+            reason=reason,
+        ))
+    return result
+
+
 def _instantiate_stage(
     st: StageType,
     typed_cfg,
@@ -45,6 +78,8 @@ def _instantiate_stage(
     """Instantiate a single stage from its type and resolved config."""
     if st in _IPV4_DISCOVERY_MAP:
         return _IPV4_DISCOVERY_MAP[st](typed_cfg, subnet_ips, resilience=resilience)
+    if st == StageType.ARP_QUERY:
+        return ARPQueryStage(typed_cfg, subnet=subnet)
     if st == StageType.IPV6_NDP_DISCOVERY:
         return IPv6NDPDiscoveryStage(typed_cfg, subnet_hint=subnet)
     if st == StageType.IPV6_MDNS_DISCOVERY:

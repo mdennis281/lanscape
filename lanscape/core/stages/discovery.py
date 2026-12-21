@@ -159,7 +159,8 @@ class ARPDiscoveryStage(ScanStageMixin):
         self.subnet_ips = subnet_ips
         self.resilience = resilience or ResilienceConfig()
 
-    def can_execute(self, eval_ctx: StageEvalContext) -> Optional[str]:
+    @classmethod
+    def check_availability(cls, eval_ctx: StageEvalContext) -> Optional[str]:
         if eval_ctx.is_ipv6:
             return "ARP discovery is IPv4-only"
         if not eval_ctx.is_local:
@@ -219,7 +220,8 @@ class PokeARPDiscoveryStage(ScanStageMixin):
         self.subnet_ips = subnet_ips
         self.resilience = resilience or ResilienceConfig()
 
-    def can_execute(self, eval_ctx: StageEvalContext) -> Optional[str]:
+    @classmethod
+    def check_availability(cls, eval_ctx: StageEvalContext) -> Optional[str]:
         if eval_ctx.is_ipv6:
             return "Poke+ARP discovery is IPv4-only"
         if not eval_ctx.is_local:
@@ -279,7 +281,8 @@ class ICMPARPDiscoveryStage(ScanStageMixin):
         self.subnet_ips = subnet_ips
         self.resilience = resilience or ResilienceConfig()
 
-    def can_execute(self, eval_ctx: StageEvalContext) -> Optional[str]:
+    @classmethod
+    def check_availability(cls, eval_ctx: StageEvalContext) -> Optional[str]:
         if not eval_ctx.is_local:
             return "ICMP+ARP requires a local subnet"
         return None

@@ -10,7 +10,7 @@ from lanscape import (
     DeviceErrorInfo, ScanErrorInfo, ScanWarningInfo,
     ScanMetadata, ScanResults, ScanSummary,
     DeviceStage, ScanStage, StageType, StageProgress,
-    StageEvalContext, WarningCategory,
+    StageEvalContext, StageAvailability, WarningCategory,
     PortListSummary,
 )
 ```
@@ -36,7 +36,7 @@ The primary model for a discovered network device.
 | `stage` | [`DeviceStage`](../config/enums.md#devicestage) | `FOUND` | Current scan stage for this device |
 | `ports_scanned` | `int` | `0` | Number of ports that have been tested |
 | `services` | `Dict[str, List[int]]` | `{}` | Service name → list of ports mapping (e.g., `{"ssh": [22]}`) |
-| `service_info` | `List[ServiceInfo]` | `[]` | Detailed service probe results |
+| `service_info` | `List[ServiceInfo]` | `[]` | Detailed service probe results. If a later stage rescans a port, its result replaces that port's earlier entry here and in `services`. |
 | `errors` | `List[DeviceErrorInfo]` | `[]` | Errors encountered during scanning (port scans, service scans, etc.) |
 
 **Computed field:**
@@ -265,6 +265,27 @@ Environment context used by stage guards to decide whether a stage should run or
 | `matching_interface` | `str \| None` | Name of the overlapping local interface |
 | `arp_supported` | `bool` | Whether the system supports ARP |
 | `os_platform` | `str` | Normalised OS: `"windows"`, `"linux"`, or `"darwin"` |
+
+### StageAvailability
+
+`lanscape.StageAvailability`
+
+Whether a stage type can run for a given subnet on this system. Returned by [`get_stage_availability()`](../scanner/scan-pipeline.md#checking-stage-availability) and the [`tools.stage_availability`](../websocket-server.md#toolsstage_availability) WebSocket action.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `stage_type` | [`StageType`](../config/enums.md#stagetype) | *required* | Stage type identifier |
+| `beta` | `bool` | *required* | Experimental stage; behaviour may still change |
+| `available` | `bool` | *required* | Whether the stage can run for this subnet |
+| `reason` | `str \| None` | `None` | Why the stage can't run (`None` when available) |
+
+```python
+from lanscape import get_stage_availability
+
+a = next(x for x in get_stage_availability("fd00::/64") if x.stage_type.value == "arp_query")
+a.model_dump(mode="json")
+# {"stage_type": "arp_query", "beta": True, "available": False, "reason": "ARP query is IPv4-only"}
+```
 
 ---
 

@@ -11,6 +11,11 @@ on:
         description: "Tag name for the release"
         required: true
         type: string
+      ui_sha:
+        description: "lanscape-ui commit bundled with this release (from release-ui-build.yml)"
+        required: false
+        type: string
+        default: ""
     secrets:
       OPENAI_API_KEY:
         description: "OpenAI API key for generating release descriptions"
@@ -123,6 +128,40 @@ jobs:
             echo "is_first_release=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Each release records the UI commit it shipped in a ui-build.json asset.
+      # Reading the previous release's asset gives the UI range for these notes.
+      - name: Find previous release's UI commit
+        id: ui_range
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_TAG: ${{ steps.previous_tag.outputs.previous_tag }}
+          UI_SHA: ${{ inputs.ui_sha }}
+        run: |
+          PREV_UI_SHA=""
+          if [ -n "$UI_SHA" ] && [ -n "$PREVIOUS_TAG" ]; then
+            mkdir -p "$RUNNER_TEMP/prev-ui"
+            if gh release download "$PREVIOUS_TAG" --repo "$GITHUB_REPOSITORY"                 --pattern ui-build.json --dir "$RUNNER_TEMP/prev-ui"; then
+              PREV_UI_SHA=$(jq -r '.ui_sha // empty' "$RUNNER_TEMP/prev-ui/ui-build.json")
+            else
+              echo "Previous release $PREVIOUS_TAG has no ui-build.json; notes will omit UI changes"
+            fi
+          fi
+          if ! [[ "$PREV_UI_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            PREV_UI_SHA=""
+          fi
+          echo "UI range: '${PREV_UI_SHA}' -> '${UI_SHA}'"
+          echo "prev_ui_sha=${PREV_UI_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout lanscape-ui history
+        if: ${{ steps.ui_range.outputs.prev_ui_sha != '' }}
+        uses: actions/checkout@v7
+        with:
+          repository: mdennis281/lanscape-ui
+          ref: ${{ inputs.ui_sha }}
+          fetch-depth: 0
+          path: .lanscape-ui
+          persist-credentials: false
+
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
@@ -140,6 +179,11 @@ jobs:
         run: |
           VERSION="${{ steps.extract_info.outputs.version }}"
           PREVIOUS_TAG="${{ steps.previous_tag.outputs.previous_tag }}"
+          PREV_UI_SHA="${{ steps.ui_range.outputs.prev_ui_sha }}"
+          UI_ARGS=()
+          if [ -n "$PREV_UI_SHA" ]; then
+            UI_ARGS=(--ui-repo-dir .lanscape-ui --ui-from "$PREV_UI_SHA" --ui-to "${{ inputs.ui_sha }}")
+          fi
           
           echo "Generating release description for version: $VERSION"
           echo "Previous tag: $PREVIOUS_TAG"
@@ -150,7 +194,7 @@ jobs:
             python scripts/ci/generate_release_notes.py "$VERSION" > release_description.txt
           else
             echo "Generating diff-based release description..."
-            python scripts/ci/generate_release_notes.py "$VERSION" "$PREVIOUS_TAG" > release_description.txt
+            python scripts/ci/generate_release_notes.py "$VERSION" "$PREVIOUS_TAG" "${UI_ARGS[@]}" > release_description.txt
           fi
           
           echo "Generated release description:"
@@ -160,12 +204,22 @@ jobs:
           echo ""
           echo "... (showing first 500 chars of $(wc -c < release_description.txt) total)"
 
+      - name: Record bundled UI commit
+        if: ${{ inputs.ui_sha != '' }}
+        env:
+          UI_SHA: ${{ inputs.ui_sha }}
+        run: |
+          jq -n --arg sha "$UI_SHA"             '{ui_repo: "mdennis281/lanscape-ui", ui_sha: $sha}' > ui-build.json
+          cat ui-build.json
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.extract_info.outputs.tag_name }}
           name: "Release v${{ steps.extract_info.outputs.version }}"
           body_path: release_description.txt
+          files: ui-build.json
+          fail_on_unmatched_files: false
           draft: false
           prerelease: ${{ contains(steps.extract_info.outputs.tag_name, 'pre-releases/') }}
         env:
@@ -173,4 +227,4 @@ jobs:
 
       - name: Clean up temporary files
         run: |
-          rm -f release_description.txt
+          rm -f release_description.txt ui-build.json

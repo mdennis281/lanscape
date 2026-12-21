@@ -18,6 +18,7 @@ from lanscape import StageType
 |-------|--------|-------------|
 | `StageType.ICMP_DISCOVERY` | `"icmp_discovery"` | ICMP echo request discovery |
 | `StageType.ARP_DISCOVERY` | `"arp_discovery"` | Scapy ARP broadcast (IPv4 only) |
+| `StageType.ARP_QUERY` | `"arp_query"` | Read the OS ARP table without probing (beta, local IPv4 only) |
 | `StageType.POKE_ARP_DISCOVERY` | `"poke_arp_discovery"` | TCP poke → ARP/NDP cache lookup |
 | `StageType.ICMP_ARP_DISCOVERY` | `"icmp_arp_discovery"` | ICMP ping → ARP/NDP cache fallback |
 | `StageType.IPV6_NDP_DISCOVERY` | `"ipv6_ndp_discovery"` | Multicast NDP neighbor discovery |
