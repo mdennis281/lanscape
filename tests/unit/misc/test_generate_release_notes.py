@@ -1,10 +1,9 @@
 """
 Tests for scripts.ci.generate_release_notes
 
-Covers the frontend (lanscape-ui) range handling: reading UI history from a
-separate checkout, the disclaimer shown for known / unchanged / unknown UI
-ranges, and that bad UI input degrades to "unknown" rather than "unchanged".
-The OpenAI call is always mocked; git runs against throwaway repos.
+Covers what the notes claim about each repository (known / unchanged / unknown
+UI ranges), the brief handed to Dispatch, and that every Dispatch failure falls
+back to a commit list. Git runs against throwaway repos; Dispatch is mocked.
 """
 
 import subprocess
@@ -13,182 +12,199 @@ from unittest.mock import patch
 
 import pytest
 
+from scripts.ci.dispatch_client import DispatchError
 from scripts.ci.generate_release_notes import (
-    UIRange,
-    UIHistoryError,
+    MAX_RELEASE_BODY_LENGTH,
+    UI_REPO,
+    CommitRange,
+    HistoryError,
+    assemble_notes,
     build_disclaimer,
-    get_git_log,
-    get_ui_log,
+    build_prompt,
+    list_commits,
     main,
-    _frontend_prompt_section,
-    _parse_args,
-    _ui_range_from_args,
 )
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+OLD = "a" * 40
+NEW = "b" * 40
+ASK = "scripts.ci.generate_release_notes.DispatchClient.ask"
 
 
 def _git(repo: Path, *args: str) -> str:
     """Run git in ``repo`` and return stripped stdout."""
     result = subprocess.run(
         ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
-         "-c", "commit.gpgsign=false", *args],
+         "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],
         cwd=repo, capture_output=True, text=True, check=True)
     return result.stdout.strip()
 
 
-def _commit(repo: Path, filename: str, content: str, message: str) -> str:
-    """Write a file, commit it, and return the new commit SHA."""
-    (repo / filename).write_text(content, encoding="utf-8")
-    _git(repo, "add", filename)
-    _git(repo, "commit", "-m", message)
-    return _git(repo, "rev-parse", "HEAD")
+def _make_repo(repo: Path, old_message: str, new_message: str) -> tuple[Path, str, str]:
+    """A repo with two commits, the first tagged as the previous release."""
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    shas = []
+    for message in (old_message, new_message):
+        _git(repo, "commit", "-q", "--allow-empty", "-m", message)
+        shas.append(_git(repo, "rev-parse", "HEAD"))
+    # Annotated, so the tag's own SHA differs from its commit's.
+    _git(repo, "tag", "-a", "releases/4.2.0", "-m", "old release", shas[0])
+    return repo, shas[0], shas[1]
 
 
 @pytest.fixture(name="ui_repo")
 def fixture_ui_repo(tmp_path: Path) -> tuple[Path, str, str]:
-    """A UI repo with an old release commit and a dependency bump on top."""
-    repo = tmp_path / "lanscape-ui"
-    repo.mkdir()
-    _git(repo, "init", "-q")
-    old = _commit(repo, "package.json", '{"dependencies": {"react": "18.0.0"}}',
-                  "feat: initial UI")
-    new = _commit(repo, "package.json", '{"dependencies": {"react": "19.0.0"}}',
-                  "build(deps): bump react to 19")
-    return repo, old, new
+    """A lanscape-ui checkout."""
+    return _make_repo(tmp_path / "ui", "feat: initial UI", "build(deps): bump react")
 
 
-# ---------------------------------------------------------------------------
-# get_ui_log
-# ---------------------------------------------------------------------------
+@pytest.fixture(name="backend_repo")
+def fixture_backend_repo(tmp_path: Path, monkeypatch) -> tuple[Path, str, str]:
+    """A lanscape checkout, made the current directory as it is in CI."""
+    repo = _make_repo(tmp_path / "backend", "feat: old scan", "fix: new scan")
+    monkeypatch.chdir(repo[0])
+    return repo
 
 
-class TestGetUiLog:
-    """Reading frontend history from the lanscape-ui checkout."""
+@pytest.fixture(name="dispatch_env")
+def fixture_dispatch_env(monkeypatch) -> None:
+    """Dispatch configured."""
+    monkeypatch.setenv("DISPATCH_URL", "https://dispatch.invalid")
+    monkeypatch.setenv("DISPATCH_TOKEN", "dsp_test")
+    monkeypatch.setenv("DISPATCH_PROJECT_ID", "project")
 
-    def test_unknown_range_returns_none(self) -> None:
-        """No UI range means nothing is known about the frontend."""
-        assert get_ui_log(None) is None
 
-    def test_changed_range_includes_commits_and_diff(self, ui_repo) -> None:
-        """A real range yields the UI commit messages and diffs."""
+@pytest.fixture(name="no_dispatch_env")
+def fixture_no_dispatch_env(monkeypatch) -> None:
+    """Dispatch not configured."""
+    for name in ("DISPATCH_URL", "DISPATCH_TOKEN", "DISPATCH_PROJECT_ID"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _ui_args(repo: Path, old: str, new: str) -> list[str]:
+    """CLI arguments naming a UI range."""
+    return ["--ui-repo-dir", str(repo), "--ui-from", old, "--ui-to", new]
+
+
+class TestListCommits:
+    """Reading a range from a checkout."""
+
+    def test_only_commits_in_range(self, ui_repo) -> None:
+        """Commits already in the previous release are left out."""
         repo, old, new = ui_repo
-        log = get_ui_log(UIRange(repo_dir=str(repo), from_sha=old, to_sha=new))
-        assert "bump react to 19" in log
-        assert "initial UI" not in log  # before the range
-        assert "package.json" in log
-        assert '+{"dependencies": {"react": "19.0.0"}}' in log
+        bullets = list_commits(CommitRange(
+            repo=UI_REPO, repo_dir=str(repo), from_sha=old, to_sha=new))
+        assert len(bullets) == 1
+        assert "bump react" in bullets[0]
+        assert f"{UI_REPO}/commit/{new}" in bullets[0]
 
-    def test_same_sha_is_unchanged(self, ui_repo) -> None:
-        """Both releases on one UI commit reads as an empty (unchanged) log."""
+    def test_first_release_lists_everything(self, ui_repo) -> None:
+        """No previous release means the whole history."""
         repo, _, new = ui_repo
-        assert get_ui_log(UIRange(repo_dir=str(repo), from_sha=new, to_sha=new)) == ""
+        assert len(list_commits(CommitRange(
+            repo=UI_REPO, repo_dir=str(repo), to_sha=new))) == 2
 
-    def test_missing_sha_raises_not_unchanged(self, ui_repo) -> None:
-        """A SHA absent from the checkout must not be reported as unchanged."""
-        repo, old, _ = ui_repo
-        bogus = "0" * 40
-        with pytest.raises(UIHistoryError):
-            get_ui_log(UIRange(repo_dir=str(repo), from_sha=old, to_sha=bogus))
-        with pytest.raises(UIHistoryError):
-            get_ui_log(UIRange(repo_dir=str(repo), from_sha=bogus, to_sha=bogus))
+    def test_same_sha_is_empty(self, ui_repo) -> None:
+        """Both releases on one commit is an empty range, not an error."""
+        repo, _, new = ui_repo
+        assert not list_commits(CommitRange(
+            repo=UI_REPO, repo_dir=str(repo), from_sha=new, to_sha=new))
 
-    def test_backwards_range_raises(self, ui_repo) -> None:
-        """A new UI that is behind the old one has no commits to describe."""
+    def test_unreadable_ranges_raise(self, ui_repo) -> None:
+        """Missing SHAs and backwards ranges must not look unchanged."""
         repo, old, new = ui_repo
-        with pytest.raises(UIHistoryError):
-            get_ui_log(UIRange(repo_dir=str(repo), from_sha=new, to_sha=old))
+        for from_sha, to_sha in ((old, OLD), (OLD, OLD), (new, old)):
+            with pytest.raises(HistoryError):
+                list_commits(CommitRange(repo=UI_REPO, repo_dir=str(repo),
+                                         from_sha=from_sha, to_sha=to_sha))
 
 
-# ---------------------------------------------------------------------------
-# Disclaimer and prompt text
-# ---------------------------------------------------------------------------
+class TestPromptAndDisclaimer:
+    """What the chat is told, and what readers are told about it."""
 
+    BACKEND = CommitRange(repo="o/backend", from_sha="c" * 40, to_sha="d" * 40)
 
-class TestDisclaimerAndPrompt:
-    """What the release notes claim about the frontend."""
+    def test_known_ui_range(self) -> None:
+        """All four hashes reach the chat, and readers get the compare link."""
+        ui = CommitRange(repo=UI_REPO, from_sha=OLD, to_sha=NEW)
+        prompt = build_prompt("4.3.0", self.BACKEND, ui)
+        for sha in ("c" * 40, "d" * 40, OLD, NEW):
+            assert sha in prompt
+        assert f"compare/{OLD}...{NEW}" in build_disclaimer(ui)
 
-    OLD = "a" * 40
-    NEW = "b" * 40
+    def test_unchanged_ui(self) -> None:
+        """The same UI commit on both releases is stated as unchanged."""
+        ui = CommitRange(repo=UI_REPO, from_sha=NEW, to_sha=NEW)
+        assert "unchanged since" in build_prompt("4.3.0", self.BACKEND, ui)
+        assert "unchanged" in build_disclaimer(ui)
 
-    def test_unknown_keeps_no_frontend_context_note(self) -> None:
-        """Without a UI range the note still warns about missing frontend context."""
+    def test_unknown_ui(self) -> None:
+        """An unknown range is never presented as unchanged."""
+        prompt = build_prompt("4.3.0", self.BACKEND, None)
+        assert "unknown for this release" in prompt
+        assert "unchanged since" not in prompt
         assert "does not have context on frontend changes" in build_disclaimer(None)
-        assert "dont have access to the frontend" in _frontend_prompt_section(None)
-
-    def test_changed_links_the_compare_range(self) -> None:
-        """A known range links the lanscape-ui compare view."""
-        note = build_disclaimer(UIRange(repo_dir=".", from_sha=self.OLD, to_sha=self.NEW))
-        assert f"compare/{self.OLD}...{self.NEW}" in note
-        assert "does not have context" not in note
-
-    def test_unchanged_says_so(self) -> None:
-        """Same UI commit on both releases is stated as unchanged."""
-        note = build_disclaimer(UIRange(repo_dir=".", from_sha=self.NEW, to_sha=self.NEW))
-        assert "unchanged" in note
-        assert f"commit/{self.NEW}" in note
-        assert "did not change" in _frontend_prompt_section("")
-
-    def test_ui_log_is_put_in_prompt(self) -> None:
-        """Known UI history is handed to the model."""
-        assert "bump react" in _frontend_prompt_section("### bump react")
 
 
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
+class TestMain:
+    """End to end, from arguments to printed notes."""
 
-
-class TestCli:
-    """Argument parsing and the end-to-end main() path."""
-
-    def test_legacy_positional_args_still_work(self) -> None:
-        """The pre-existing `<version> [from_tag]` call shape is unchanged."""
-        args = _parse_args(["4.3.0", "releases/4.2.0"])
-        assert (args.version, args.from_tag) == ("4.3.0", "releases/4.2.0")
-        assert _ui_range_from_args(args) is None
-
-    def test_partial_ui_args_are_ignored(self) -> None:
-        """Half a UI range is treated as no UI range."""
-        args = _parse_args(["4.3.0", "releases/4.2.0", "--ui-from", "a" * 40])
-        assert _ui_range_from_args(args) is None
-
-    @patch("scripts.ci.generate_release_notes.generate_release_description",
-           return_value="SUMMARY")
-    def test_main_passes_ui_history_to_model(
-            self, describe, ui_repo, monkeypatch, capsys) -> None:
-        """main() feeds the real UI history to the model and prints the range note."""
-        repo, old, new = ui_repo
-        monkeypatch.setenv("OPENAI_API_KEY", "test")
-        real_get_git_log = get_git_log
-
-        def fake_get_git_log(*args, **kwargs) -> str:
-            # Backend history is stubbed; UI history (repo_dir set) is real git.
-            if kwargs.get("repo_dir"):
-                return real_get_git_log(*args, **kwargs)
-            return "backend log"
-
-        with patch("scripts.ci.generate_release_notes.get_git_log",
-                   side_effect=fake_get_git_log):
-            main(["4.3.0", "releases/4.2.0", "--ui-repo-dir", str(repo),
-                  "--ui-from", old, "--ui-to", new])
-        assert describe.call_args.args[0] == "backend log"
-        assert "bump react to 19" in describe.call_args.args[3]
+    @pytest.mark.usefixtures("dispatch_env")
+    def test_uses_dispatch_summary(self, backend_repo, ui_repo, capsys) -> None:
+        """The chat gets commit SHAs (not tag names) and its answer is printed."""
+        _, old, new = backend_repo
+        with patch(ASK, return_value="SUMMARY") as ask:
+            main(["releases/4.3.0", "releases/4.2.0", *_ui_args(*ui_repo)])
+        prompt = ask.call_args.args[0]
+        for sha in (old, new, ui_repo[1], ui_repo[2]):
+            assert sha in prompt
+        assert ask.call_args.args[1].startswith("**GH Release**")
         out = capsys.readouterr().out
-        assert f"compare/{old}...{new}" in out
         assert "SUMMARY" in out
+        assert "generated by AI" in out
+        assert "lanscape==4.3.0" in out
 
-    @patch("scripts.ci.generate_release_notes.generate_release_description",
-           return_value="SUMMARY")
-    @patch("scripts.ci.generate_release_notes.get_git_log", return_value="backend log")
-    def test_main_bad_ui_sha_falls_back_to_unknown(
-            self, _log, describe, ui_repo, monkeypatch, capsys) -> None:
-        """An unreadable UI range never fails the release; it reverts to the old note."""
-        repo, old, _ = ui_repo
-        monkeypatch.setenv("OPENAI_API_KEY", "test")
-        main(["4.3.0", "releases/4.2.0", "--ui-repo-dir", str(repo),
-              "--ui-from", old, "--ui-to", "0" * 40])
-        assert describe.call_args.args[3] is None
-        assert "does not have context on frontend changes" in capsys.readouterr().out
+    @pytest.mark.usefixtures("dispatch_env", "backend_repo")
+    def test_dispatch_failure_lists_commits(self, ui_repo, capsys) -> None:
+        """A failed chat yields both commit lists and no AI disclaimer."""
+        with patch(ASK, side_effect=DispatchError("offline")):
+            main(["4.3.0", "releases/4.2.0", *_ui_args(*ui_repo)])
+        out = capsys.readouterr().out
+        assert "fix: new scan" in out
+        assert "feat: old scan" not in out
+        assert "bump react" in out
+        assert "generated by AI" not in out
+
+    @pytest.mark.usefixtures("no_dispatch_env", "backend_repo")
+    def test_unconfigured_lists_commits(self, capsys) -> None:
+        """Missing settings (a fork, say) never call Dispatch or fail."""
+        with patch(ASK) as ask:
+            main(["4.3.0", "releases/4.2.0"])
+        ask.assert_not_called()
+        assert "fix: new scan" in capsys.readouterr().out
+
+    @pytest.mark.usefixtures("dispatch_env", "backend_repo")
+    @pytest.mark.parametrize("break_args", [
+        lambda args: args[:4],                   # --ui-to missing
+        lambda args: args[:-1] + ["0" * 40],     # commit not in the checkout
+    ])
+    def test_bad_ui_range_becomes_unknown(self, break_args, ui_repo, capsys) -> None:
+        """An unusable UI range degrades to "unknown" and still releases."""
+        with patch(ASK, return_value="SUMMARY") as ask:
+            main(["4.3.0", "releases/4.2.0", *break_args(_ui_args(*ui_repo))])
+        assert "unknown for this release" in ask.call_args.args[0]
+        assert "does not have context on frontend" in capsys.readouterr().out
+
+    @pytest.mark.usefixtures("no_dispatch_env", "backend_repo")
+    def test_missing_previous_tag_exits(self) -> None:
+        """Unreadable backend history is an error, not empty notes."""
+        with pytest.raises(SystemExit):
+            main(["4.3.0", "releases/9.9.9"])
+
+
+def test_long_notes_keep_install_section() -> None:
+    """Oversized notes are cut to fit GitHub without losing the install steps."""
+    notes = assemble_notes("x" * (MAX_RELEASE_BODY_LENGTH * 2), "4.3.0")
+    assert len(notes) <= MAX_RELEASE_BODY_LENGTH
+    assert "truncated" in notes
+    assert "pip install lanscape" in notes

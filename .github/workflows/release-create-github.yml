@@ -17,9 +17,13 @@ on:
         type: string
         default: ""
     secrets:
-      OPENAI_API_KEY:
-        description: "OpenAI API key for generating release descriptions"
-        required: true
+      # Optional: without them the notes are a plain commit list.
+      DISPATCH_URL:
+        description: "Base URL of the Dispatch instance that writes the notes"
+        required: false
+      DISPATCH_TOKEN:
+        description: "Dispatch integration token (chats:create, chats:read, chats:write)"
+        required: false
 
 permissions:
   contents: write
@@ -167,15 +171,17 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: Install OpenAI dependency
+      - name: Install release notes dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install openai
+          python -m pip install requests pydantic
 
-      - name: Generate release description with OpenAI
+      - name: Generate release description
         id: generate_description
         env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          DISPATCH_URL: ${{ secrets.DISPATCH_URL }}
+          DISPATCH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}
+          DISPATCH_PROJECT_ID: ${{ vars.DISPATCH_PROJECT_ID }}
         run: |
           VERSION="${{ steps.extract_info.outputs.version }}"
           PREVIOUS_TAG="${{ steps.previous_tag.outputs.previous_tag }}"
@@ -191,10 +197,10 @@ jobs:
           
           if [ "${{ steps.previous_tag.outputs.is_first_release }}" = "true" ] || [ -z "$PREVIOUS_TAG" ]; then
             echo "Generating first release description..."
-            python scripts/ci/generate_release_notes.py "$VERSION" > release_description.txt
+            python -m scripts.ci.generate_release_notes "$VERSION" > release_description.txt
           else
             echo "Generating diff-based release description..."
-            python scripts/ci/generate_release_notes.py "$VERSION" "$PREVIOUS_TAG" "${UI_ARGS[@]}" > release_description.txt
+            python -m scripts.ci.generate_release_notes "$VERSION" "$PREVIOUS_TAG" "${UI_ARGS[@]}" > release_description.txt
           fi
           
           echo "Generated release description:"
