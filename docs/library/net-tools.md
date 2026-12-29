@@ -152,6 +152,51 @@ net_tools.get_os_platform()  # "windows"
 
 ---
 
+## Wake-on-LAN
+
+### `send_wake_on_lan(mac: str) -> WakeOnLanResult`
+
+`lanscape.send_wake_on_lan`
+
+Power on a sleeping device by broadcasting a Wake-on-LAN magic packet from every active, non-loopback IPv4 interface. Import it from `lanscape` directly; it is not part of the `net_tools` package.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `mac` | `str` | *required* | MAC address of the device to wake. Colon, dash, dot (`aabb.ccdd.eeff`) and unseparated formats are accepted. |
+
+**Returns:** [`WakeOnLanResult`](models/overview.md#wakeonlanresult) — the normalised MAC and the interfaces the packet was sent from.
+
+**Raises:**
+- `ValueError` — the MAC address is malformed or empty
+- `RuntimeError` — the packet could not be sent from any interface
+
+```python
+from lanscape import send_wake_on_lan
+
+result = send_wake_on_lan("aa-bb-cc-dd-ee-ff")
+print(result.mac)         # "AA:BB:CC:DD:EE:FF"
+print(result.interfaces)  # ["eth0"]
+```
+
+> **Sent does not mean woken.** Wake-on-LAN has no reply, so a successful result only confirms that the packet left this machine. Scan the device again to see whether it came up.
+
+**Limits:**
+- The device must support Wake-on-LAN and have it enabled, usually in both its BIOS/UEFI and its network adapter settings.
+- The packet is an IPv4 broadcast, so it only reaches devices on a LAN this machine is directly connected to. Routers normally don't forward it.
+- In Docker, the container needs [host networking](https://github.com/mdennis281/LANscape/blob/main/docs/docker.md) (Linux only). In bridge mode the call can still succeed, but the packet only reaches Docker's internal network.
+
+A device that is off won't appear in a new scan, so keep its MAC address from an earlier one:
+
+```python
+for device in scan.results.to_results().devices:
+    if device.mac_addr:
+        print(f"{device.hostname or device.ip}: {device.mac_addr}")
+```
+
+WebSocket clients can use the [`tools.wake_on_lan`](websocket-server.md#toolswake_on_lan) action.
+
+---
+
 ## Example: Discover and Scan
 
 ```python

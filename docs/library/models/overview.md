@@ -11,7 +11,7 @@ from lanscape import (
     ScanMetadata, ScanResults, ScanSummary,
     DeviceStage, ScanStage, StageType, StageProgress,
     StageEvalContext, StageAvailability, WarningCategory,
-    PortListSummary,
+    PortListSummary, WakeOnLanResult,
 )
 ```
 
@@ -109,6 +109,19 @@ for device in results.devices:
         for err in device.errors:
             print(f"  [{err.source}] {err.message}")
 ```
+
+---
+
+### WakeOnLanResult
+
+`lanscape.WakeOnLanResult`
+
+The outcome of sending a Wake-on-LAN packet. Returned by [`send_wake_on_lan()`](../net-tools.md#wake-on-lan) and the [`tools.wake_on_lan`](../websocket-server.md#toolswake_on_lan) WebSocket action. It confirms that the packet was sent, not that the device woke.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `mac` | `str` | *required* | Target MAC address, normalised to `AA:BB:CC:DD:EE:FF` |
+| `interfaces` | `List[str]` | *required* | Names of the network interfaces the packet was sent from |
 
 ---
 
