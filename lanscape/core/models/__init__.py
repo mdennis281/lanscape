@@ -7,7 +7,7 @@ data that flows through the system, including WebSocket communication.
 
 from lanscape.core.models.enums import DeviceStage, ScanStage, StageType, WarningCategory
 from lanscape.core.models.device import (
-    DeviceErrorInfo, DeviceResult, ProbeResponseInfo, ServiceInfo
+    DeviceErrorInfo, DeviceResult, ProbeResponseInfo, ServiceInfo, WakeOnLanResult
 )
 from lanscape.core.models.scan import (
     StageProgress,
@@ -31,6 +31,7 @@ __all__ = [
     "DeviceResult",
     "ProbeResponseInfo",
     "ServiceInfo",
+    "WakeOnLanResult",
     # Scan models
     "StageProgress",
     "ScanErrorInfo",

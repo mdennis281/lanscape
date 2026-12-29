@@ -269,6 +269,7 @@ class TestToolsHandler:
         assert "tools.arp_supported" in actions
         assert "tools.app_info" in actions
         assert "tools.update_check" in actions
+        assert "tools.wake_on_lan" in actions
 
     def test_handle_subnet_test_empty(self, tools_handler):
         """Test validating an empty subnet."""

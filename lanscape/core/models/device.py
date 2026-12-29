@@ -50,6 +50,13 @@ class ServiceInfo(BaseModel):
     )
 
 
+class WakeOnLanResult(BaseModel):
+    """Outcome of sending a Wake-on-LAN packet (sent, not necessarily woken)."""
+    mac: str = Field(description="Target MAC address, normalised to AA:BB:CC:DD:EE:FF")
+    interfaces: List[str] = Field(
+        description="Names of the network interfaces the packet was sent from")
+
+
 class DeviceResult(BaseModel):
     """
     Result data for a discovered network device.
