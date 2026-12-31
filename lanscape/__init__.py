@@ -64,6 +64,9 @@ from lanscape.core.errors import DeviceError
 # Alt-IP resolution (cross-protocol: IPv4 <-> IPv6)
 from lanscape.core.alt_ip_resolver import resolve_alt_ips
 
+# Wake-on-LAN
+from lanscape.core.wake_on_lan import send_wake_on_lan
+
 # Threadpool retry utilities
 from lanscape.core.threadpool_retry import (
     ThreadPoolRetryManager,
@@ -80,6 +83,7 @@ from lanscape.core.models import (
     DeviceResult,
     ProbeResponseInfo,
     ServiceInfo,
+    WakeOnLanResult,
     ScanErrorInfo,
     ScanWarningInfo,
     ScanMetadata,

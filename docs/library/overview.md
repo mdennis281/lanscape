@@ -51,6 +51,7 @@ for device in results.devices:
 | [`PortManager`](port-manager.md) | CRUD operations for port lists |
 | [Models](models/overview.md) | Pydantic models for devices, scan results, and stage progress |
 | [`net_tools`](net-tools.md) | Network utility functions (subnet detection, ARP support check, hostname resolution) |
+| [`send_wake_on_lan`](net-tools.md#wake-on-lan) | Wake a sleeping device by MAC address (Wake-on-LAN) |
 | [WebSocket Server](websocket-server.md) | Real-time WebSocket API, HTTP discovery endpoint, mDNS, and CLI arguments |
 
 ## Architecture Overview

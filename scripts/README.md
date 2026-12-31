@@ -13,25 +13,24 @@ PowerShell script for tagging releases manually.
 ```
 
 ### `generate_release_notes.py`
-Python script that generates AI-powered release notes using OpenAI's API.
+Generates release notes. It starts a chat on a Dispatch instance, giving it the
+previous and new commit hashes for `lanscape` and `lanscape-ui`. The chat reads the
+changes and writes the summary. If Dispatch is not configured or doesn't answer, the
+notes are a plain list of commits.
 
 **Requirements:**
-- `openai` Python package
-- `OPENAI_API_KEY` environment variable set
+- `requests` and `pydantic` Python packages
+- `DISPATCH_URL`, `DISPATCH_TOKEN` and `DISPATCH_PROJECT_ID` environment variables
+  (all optional; without them you get the commit list)
+- A Dispatch mode with the id `release-notes` in that project
 
 **Usage:**
 ```bash
 # For first release (includes all commits)
-python scripts/generate_release_notes.py "1.0.0"
+python -m scripts.ci.generate_release_notes "1.0.0"
 
 # For subsequent releases (commits since previous tag)
-python scripts/generate_release_notes.py "1.2.0" "releases/1.1.0"
-```
-
-**Environment Setup:**
-```bash
-pip install openai
-export OPENAI_API_KEY="your-api-key-here"
+python -m scripts.ci.generate_release_notes "1.2.0" "releases/1.1.0"
 ```
 
 ## Automated Release Workflow
@@ -46,9 +45,14 @@ The project uses GitHub Actions to automatically:
 
 Set these in your GitHub repository settings:
 
-- `OPENAI_API_KEY` - Your OpenAI API key for generating release descriptions
+- `DISPATCH_URL` - Base URL of the Dispatch instance that writes release notes
+- `DISPATCH_TOKEN` - Dispatch integration token limited to one project, with the `chats:create`, `chats:read` and `chats:write` scopes
 - `PYPI_USERNAME` - Your PyPI username
 - `PYPI_PASSWORD` - Your PyPI API token
+
+And this repository variable:
+
+- `DISPATCH_PROJECT_ID` - The Dispatch project the release notes chat runs in
 
 ### Workflow Files
 

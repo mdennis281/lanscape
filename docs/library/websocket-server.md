@@ -631,6 +631,36 @@ Get application name, version, and the active runtime arguments with their CLI m
 
 ---
 
+#### `tools.wake_on_lan`
+
+Broadcast a Wake-on-LAN magic packet from every active IPv4 interface on the server. See [Wake-on-LAN](net-tools.md#wake-on-lan) for what the device and network need.
+
+| Param | Type | Required | Description |
+|-------|------|----------|-------------|
+| `mac` | `string` | yes | MAC address of the device to wake (colon, dash, dot or no separators) |
+
+**Response data:** a [WakeOnLanResult](models/overview.md#wakeonlanresult):
+
+```json
+{ "mac": "AA:BB:CC:DD:EE:FF", "interfaces": ["eth0"] }
+```
+
+A response means the packet was sent, not that the device woke.
+
+A missing or malformed `mac`, or a packet that could not be sent from any interface, returns an [error message](#error-server--client) instead:
+
+```json
+{
+  "type": "error",
+  "id": "1",
+  "action": "tools.wake_on_lan",
+  "error": "Invalid MAC address: 'nope'",
+  "traceback": "..."
+}
+```
+
+---
+
 ### Debug Actions
 
 > **Requires `debug_mode=True`** — these actions are only available when the server is started with debug mode enabled. See [Server Configuration](#server-configuration).

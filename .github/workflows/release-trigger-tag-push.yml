@@ -126,7 +126,8 @@ jobs:
       tag_name: ${{ needs.create-tag.outputs.tag_name }}
       ui_sha: ${{ needs.trigger-ui-build.result == 'success' && needs.trigger-ui-build.outputs.ui_sha || '' }}
     secrets:
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      DISPATCH_URL: ${{ secrets.DISPATCH_URL }}
+      DISPATCH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}
 
   publish:
     needs: [create-tag, determine-release, create-release, trigger-ui-build]

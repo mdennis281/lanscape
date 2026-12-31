@@ -27,6 +27,7 @@ from lanscape.core.models.enums import StageType
 from lanscape.core.version_manager import (
     get_installed_version, is_update_available, get_latest_version
 )
+from lanscape.core.wake_on_lan import send_wake_on_lan
 from lanscape.core.runtime_args import get_arg_metadata, parse_args
 from lanscape.ui.ws.handlers.base import BaseHandler
 
@@ -77,6 +78,7 @@ class ToolsHandler(BaseHandler):
     - tools.app_info: Get app version, runtime args
     - tools.auto_stages: Recommend scan stages for a subnet
     - tools.update_check: Check for available updates
+    - tools.wake_on_lan: Send a Wake-on-LAN packet to a MAC address
     """
 
     def __init__(self):
@@ -94,6 +96,7 @@ class ToolsHandler(BaseHandler):
         self.register('arp_supported', self._handle_arp_supported)
         self.register('app_info', self._handle_app_info)
         self.register('update_check', self._handle_update_check)
+        self.register('wake_on_lan', self._handle_wake_on_lan)
 
     @property
     def prefix(self) -> str:
@@ -277,6 +280,23 @@ class ToolsHandler(BaseHandler):
             }
         except Exception:
             return {'stages': [], 'error': traceback.format_exc()}
+
+    def _handle_wake_on_lan(
+        self,
+        params: dict[str, Any],
+        _send_event: Optional[Callable] = None,
+    ) -> dict:
+        """
+        Broadcast a Wake-on-LAN packet. A bad MAC or failed send is an error response.
+
+        Params:
+            mac: MAC address of the device to wake
+
+        Returns:
+            Dict with 'mac' (normalised) and 'interfaces' the packet was sent from
+        """
+        mac = self._get_param(params, 'mac', required=True)
+        return send_wake_on_lan(mac).model_dump(mode='json')
 
     def _handle_arp_supported(
         self,
