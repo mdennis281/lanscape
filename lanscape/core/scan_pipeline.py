@@ -153,16 +153,23 @@ class ScanPipeline:
 
     # ── Mutation ────────────────────────────────────────────────────
 
-    def append_stages(self, new_stages: List[ScanStageMixin]) -> None:
+    def append_stages(
+        self,
+        new_stages: List[ScanStageMixin],
+        *,
+        keep_terminated: bool = False,
+    ) -> None:
         """Append stages to the pipeline.
 
         If the pipeline is idle after being terminated, reset the terminated
         flag so a subsequent :meth:`execute` call will pick up the new
         stages. A pipeline still winding down stays terminated, otherwise
-        the cancelled run would carry on into the new stages.
+        the cancelled run would carry on into the new stages. Pass
+        *keep_terminated* when a cancelled run is claimed but may not have
+        reached :meth:`execute` yet; the caller then resets the flag itself.
         """
         self.stages.extend(new_stages)
-        if not self._executing:
+        if not (keep_terminated or self._executing):
             self.reset_termination()
 
     def update_stage(self, index: int, new_stage: ScanStageMixin) -> None:

@@ -234,10 +234,11 @@ class SubnetScanner():
         )
         new_instances = build_stages(temp_cfg)
         with self._lifecycle_lock:
-            self.pipeline.append_stages(new_instances)
+            stopping = self._worker_active and not self.running
+            self.pipeline.append_stages(new_instances, keep_terminated=stopping)
             if self.running:
                 return
-            if self._worker_active:
+            if stopping:
                 self._restart_requested = True
             else:
                 self._restart_pipeline()

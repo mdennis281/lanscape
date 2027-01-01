@@ -199,6 +199,30 @@ class TestAppendStages:
         assert (old.executions, new.executions) == (1, 1)
         assert scanner.results.stage == 'complete'
 
+    def test_append_after_terminate_before_pipeline_executes(self):
+        """A run cancelled while still starting up stays cancelled.
+
+        The stages only run in the restarted run, with the scan marked running.
+        """
+        original, new = _InstantStage(), _InstantStage()
+        scanner = _scanner(original)
+        executes = []
+        real_execute = scanner.pipeline.execute
+
+        def _execute(context):
+            executes.append((scanner.pipeline.terminated, scanner.running))
+            real_execute(context)
+
+        scanner.claim_worker()
+        scanner.request_terminate()
+        _append(scanner, new)
+        with patch.object(scanner.pipeline, 'execute', _execute):
+            scanner.start()
+
+        assert executes == [(True, False), (False, True)]
+        assert (original.executions, new.executions) == (1, 1)
+        assert scanner.results.stage == 'complete'
+
     def test_terminate_cancels_queued_restart(self):
         """Terminating again drops stages that were waiting to start."""
         old, new = _BlockingStage(), _InstantStage()
@@ -306,6 +330,14 @@ def test_neighbor_service_outlives_first_of_two_users():
         assert svc.is_running
         svc.release()
         assert not svc.is_running
+
+
+def test_terminate_handler_invoke_is_synchronous():
+    """invoke() returns the raw value, per its contract."""
+    manager = MagicMock()
+    result = ScanHandler(scan_manager=manager).invoke('terminate', {'scan_id': 'x'})
+    assert result == {'success': True, 'scan_id': 'x'}
+    manager.get_scan.return_value.terminate.assert_called_once()
 
 
 def test_terminate_handler_keeps_event_loop_free():
