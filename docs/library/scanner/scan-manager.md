@@ -84,7 +84,7 @@ Block until the specified scan finishes.
 
 **Returns:** The completed `SubnetScanner` instance.
 
-> Polls `scan.running` every 0.5 seconds.
+> Polls `scan.running` every 0.5 seconds. `running` turns `False` as soon as termination is requested, so a terminated scan may still be in the `terminating` stage when this returns.
 
 ---
 

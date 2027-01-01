@@ -113,6 +113,7 @@ Optional:
 | `completed` | `int` | Completed work items |
 | `finished` | `bool` | Whether the stage has finished |
 | `running` | `bool` | Whether the stage is currently executing |
+| `terminate_requested` | `bool` | Whether `terminate()` has been called on this stage |
 
 ### Methods
 
@@ -120,7 +121,7 @@ Optional:
 |--------|-------------|
 | `increment()` | Thread-safe increment of `completed` |
 | `stage_progress() -> StageProgress` | Return an immutable progress snapshot |
-| `run(context)` | Entry-point called by `ScanPipeline` — wraps `execute()` with bookkeeping |
+| `run(context)` | Entry-point called by `ScanPipeline` — wraps `execute()` with bookkeeping. A stage terminated before this point finishes without executing. |
 | `execute(context)` | **Abstract.** Implement your stage logic here. |
 | `check_availability(eval_ctx) -> str \| None` | **Classmethod.** Return `None` if this stage type can run, or a reason string to skip. Default: always allows. Override this to add a skip guard. |
 | `can_execute(eval_ctx) -> str \| None` | Instance guard called by `ScanPipeline`. Delegates to `check_availability()`. |
@@ -205,7 +206,8 @@ ScanPipeline(
 |--------|-------------|
 | `execute(context)` | Run each stage in order, passing the shared context. Skips stages whose `can_execute()` guard returns a reason. |
 | `terminate()` | Terminate the current stage and skip remaining stages |
-| `append_stages(new_stages)` | Append additional stages to the pipeline. If the pipeline is idle after being terminated, resets the terminated flag so the new stages will execute on the next `execute()` call. A pipeline still winding down stays terminated. |
+| `append_stages(new_stages, *, keep_terminated=False)` | Append additional stages to the pipeline. If the pipeline is idle after being terminated, resets the terminated flag so the new stages will execute on the next `execute()` call. A pipeline still winding down stays terminated, as does any pipeline when `keep_terminated=True`. |
+| `reset_termination()` | Clear the terminated flag so the next `execute()` call runs the unfinished stages |
 | `update_stage(index, new_stage)` | Replace a pending (not yet started) stage at the given index with a new stage instance. Raises `ValueError` if the stage is already running or finished. |
 
 ### Properties
@@ -214,6 +216,8 @@ ScanPipeline(
 |----------|------|-------------|
 | `current_stage` | `ScanStageMixin \| None` | The currently executing stage |
 | `current_stage_index` | `int \| None` | Index of the current stage |
+| `terminated` | `bool` | Whether termination was requested and not since reset |
+| `has_unfinished_stages` | `bool` | Whether any stage has yet to finish |
 | `get_stage_progress()` | `List[StageProgress]` | Progress snapshots for all stages |
 
 ---

@@ -747,7 +747,7 @@ Events are server-initiated push messages. You receive them after subscribing to
 |-------|-------------|------|
 | `connection.established` | Sent on connect | `{ client_id, actions[] }` |
 | `scan.update` | Delta update for a running scan (~500ms) | `{ scan_id, running, has_changes, devices[], metadata }` |
-| `scan.complete` | Scan finished successfully | Final delta with `metadata.running = false` |
+| `scan.complete` | Scan ended without being terminated. If it failed partway, the failure is in `metadata.errors` | Final delta with `metadata.running = false` |
 | `scan.terminated` | Scan was terminated by the user | Final delta with `metadata.stage = "terminated"` |
 
 ### Delta Updates

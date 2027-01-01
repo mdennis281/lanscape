@@ -78,6 +78,25 @@ Ask the scan to stop without waiting for it. Use `terminate()` to wait.
 
 ---
 
+### `append_stages(stage_configs: List[dict]) -> None`
+
+Add stages to a scan from [`StageConfig`](../config/pipeline-config.md) dicts. When they run depends on the scan's state:
+
+- **Running:** after the stages already queued.
+- **Finished or terminated:** the scan restarts in a background thread.
+- **Still `terminating`:** the scan restarts once the cancelled work has finished.
+
+A restart also runs any stages the terminated scan never reached. The stage that was interrupted counts as finished and is not run again.
+
+```python
+scan.terminate()
+scan.append_stages([
+    {"stage_type": "port_scan", "config": {"port_list": "small"}},
+])
+```
+
+---
+
 ### `calc_percent_complete() -> int`
 
 Calculate an estimated completion percentage (0–100).
@@ -134,6 +153,6 @@ start()
 | `INSTANTIATED` | `"instantiated"` | Scanner created, not yet started |
 | `SCANNING_DEVICES` | `"scanning devices"` | Device discovery phase |
 | `TESTING_PORTS` | `"testing ports"` | Port scanning phase |
-| `COMPLETE` | `"complete"` | Scan finished successfully |
+| `COMPLETE` | `"complete"` | Scan ended without being terminated. If it failed partway, the failure is in `results.errors` |
 | `TERMINATING` | `"terminating"` | Termination requested |
 | `TERMINATED` | `"terminated"` | Terminated successfully |

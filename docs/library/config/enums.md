@@ -128,6 +128,6 @@ from lanscape import ScanStage
 | `ScanStage.INSTANTIATED` | `"instantiated"` | Scanner created, not yet started |
 | `ScanStage.SCANNING_DEVICES` | `"scanning devices"` | Device discovery phase |
 | `ScanStage.TESTING_PORTS` | `"testing ports"` | Port scanning phase |
-| `ScanStage.COMPLETE` | `"complete"` | Scan finished successfully |
+| `ScanStage.COMPLETE` | `"complete"` | Scan ended without being terminated. If it failed partway, the failure is in `results.errors` |
 | `ScanStage.TERMINATING` | `"terminating"` | Termination requested |
 | `ScanStage.TERMINATED` | `"terminated"` | Scan terminated |
