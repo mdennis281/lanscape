@@ -272,7 +272,7 @@ Stop a running scan.
 { "success": true, "scan_id": "abc-123" }
 ```
 
-The response is sent once the scan has stopped, or after 10 seconds if in-flight probes are still finishing. In that case `metadata.stage` stays `terminating` until the `scan.terminated` event arrives. Other clients are not held up while it waits.
+The response is sent once the scan has stopped, or after 10 seconds if in-flight probes are still finishing. In that case `scan.get` reports `metadata.stage` as `terminating` until the `scan.terminated` event arrives. Other clients are not held up while it waits.
 
 ---
 
@@ -747,7 +747,7 @@ Events are server-initiated push messages. You receive them after subscribing to
 |-------|-------------|------|
 | `connection.established` | Sent on connect | `{ client_id, actions[] }` |
 | `scan.update` | Delta update for a running scan (~500ms) | `{ scan_id, running, has_changes, devices[], metadata }` |
-| `scan.complete` | Scan ended without being terminated. If it failed partway, the failure is in `metadata.errors` | Final delta with `metadata.running = false` |
+| `scan.complete` | Scan ended without being terminated. If it failed partway, `scan.get` returns the failure in `metadata.errors` | Final delta with `metadata.running = false` |
 | `scan.terminated` | Scan was terminated by the user | Final delta with `metadata.stage = "terminated"` |
 
 ### Delta Updates
