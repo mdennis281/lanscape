@@ -23,6 +23,7 @@ class BaseHandler:
     def __init__(self):
         """Initialize the handler with an empty action registry."""
         self._actions: dict[str, Callable] = {}
+        self._blocking_actions: set[str] = set()
         self.log = logging.getLogger(self.__class__.__name__)
 
     @property
@@ -35,16 +36,20 @@ class BaseHandler:
         """
         raise NotImplementedError("Subclasses must define a prefix")
 
-    def register(self, action: str, handler: Callable) -> None:
+    def register(self, action: str, handler: Callable, *, blocking: bool = False) -> None:
         """
         Register an action handler.
 
         Args:
             action: The action name (without prefix)
             handler: The callable to handle the action
+            blocking: The (synchronous) handler may wait a while, so
+                :meth:`handle` runs it in a thread to keep the event loop free
         """
         full_action = f"{self.prefix}.{action}"
         self._actions[full_action] = handler
+        if blocking:
+            self._blocking_actions.add(full_action)
         self.log.debug(f"Registered handler for action: {full_action}")
 
     def can_handle(self, action: str) -> bool:
@@ -128,6 +133,8 @@ class BaseHandler:
             # Check if handler is async
             if asyncio.iscoroutinefunction(handler):
                 result = await handler(params, send_event)
+            elif action in self._blocking_actions:
+                result = await asyncio.to_thread(handler, params, send_event)
             else:
                 result = handler(params, send_event)
 

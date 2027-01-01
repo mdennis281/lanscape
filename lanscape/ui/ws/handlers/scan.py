@@ -13,6 +13,7 @@ import asyncio
 import logging
 from typing import Any, Callable, Optional
 
+from lanscape.core.errors import SubnetScanTerminationFailure
 from lanscape.core.subnet_scan import ScanManager, ScanConfig
 from lanscape.core.scan_config import PipelineConfig
 from lanscape.ui.ws.handlers.base import BaseHandler
@@ -56,7 +57,7 @@ class ScanHandler(BaseHandler):
         self.register('get_delta', self._handle_get_delta)
         self.register('get_port_detail', self._handle_get_port_detail)
         self.register('summary', self._handle_summary)
-        self.register('terminate', self._handle_terminate)
+        self.register('terminate', self._handle_terminate, blocking=True)
         self.register('subscribe', self._handle_subscribe)
         self.register('unsubscribe', self._handle_unsubscribe)
         self.register('list', self._handle_list)
@@ -304,6 +305,10 @@ class ScanHandler(BaseHandler):
         """
         Terminate a running scan.
 
+        Registered as blocking, so the wait happens off the event loop.
+        A scan that outlasts the wait is still stopping, so that is reported
+        as success; ``scan.terminated`` follows when it is done.
+
         Params:
             scan_id: The scan ID to terminate
 
@@ -316,8 +321,11 @@ class ScanHandler(BaseHandler):
         if scan is None:
             raise ValueError(f"Scan not found: {scan_id}")
 
-        scan.terminate()
-        self.log.info(f"Terminated scan {scan_id}")
+        try:
+            scan.terminate()
+            self.log.info(f"Terminated scan {scan_id}")
+        except SubnetScanTerminationFailure as exc:
+            self.log.warning(f"Scan {scan_id} is still stopping: {exc}")
 
         return {'success': True, 'scan_id': scan_id}
 

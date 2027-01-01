@@ -79,6 +79,7 @@ def _build_retry_infra(
         multiplier_controller=mc,
         thread_name_prefix=stage.__class__.__name__,
         on_job_error=on_error,
+        should_stop=lambda: stage.terminate_requested,
     )
     return retry_manager, resilience.failure_retry_cnt
 

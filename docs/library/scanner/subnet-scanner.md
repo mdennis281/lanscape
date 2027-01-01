@@ -56,19 +56,25 @@ Execute the full scan pipeline:
 
 ---
 
-### `terminate() -> bool`
+### `terminate(timeout: float = 10.0) -> bool`
 
-Gracefully terminate a running scan.
+Gracefully terminate a running scan and wait for its work to finish. Other scans are not affected, and a scan that already finished is left as it is.
 
 **Returns:** `True` if terminated successfully.
 
-**Raises:** `SubnetScanTerminationFailure` if termination takes longer than 10 seconds.
+**Raises:** `SubnetScanTerminationFailure` if work is still running after `timeout` seconds. The scan keeps stopping in the background and still ends up `terminated`.
 
 **Behavior:**
 - Sets `running = False`
 - Moves stage to `terminating`
-- Waits up to 10 seconds for active jobs to finish
-- Moves stage to `terminated` on success
+- Waits up to `timeout` seconds for this scan's in-flight work to finish
+- Moves stage to `terminated` once that work has finished
+
+---
+
+### `request_terminate() -> None`
+
+Ask the scan to stop without waiting for it. Use `terminate()` to wait.
 
 ---
 

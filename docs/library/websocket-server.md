@@ -272,6 +272,8 @@ Stop a running scan.
 { "success": true, "scan_id": "abc-123" }
 ```
 
+The response is sent once the scan has stopped, or after 10 seconds if in-flight probes are still finishing. In that case `metadata.stage` stays `terminating` until the `scan.terminated` event arrives. Other clients are not held up while it waits.
+
 ---
 
 #### `scan.subscribe`

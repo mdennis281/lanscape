@@ -42,6 +42,7 @@ class ScanPipeline:
         self.stages = stages
         self._current_index: Optional[int] = None
         self._terminated: bool = False
+        self._executing: bool = False
         self._on_stage_change = on_stage_change
         self._eval_ctx = eval_ctx
 
@@ -59,16 +60,22 @@ class ScanPipeline:
         guard is checked.  If the guard returns a reason string the stage
         is marked *skipped* and a warning is emitted.
         """
+        self._executing = True
+        try:
+            self._execute_stages(context)
+        finally:
+            self._current_index = None
+            context.current_stage_index = None
+            self._executing = False
+
+    def _execute_stages(self, context: ScanContext) -> None:
+        """Body of :meth:`execute`: walk the stage list until done or terminated."""
         # Build eval context lazily if not provided at construction time
         if self._eval_ctx is None:
             self._eval_ctx = build_eval_context(context.subnet)
 
         idx = 0
         while idx < len(self.stages):
-            if self._terminated:
-                log.info("Pipeline terminated — skipping remaining stages")
-                break
-
             stage = self.stages[idx]
 
             # Skip stages that already completed in a previous run
@@ -76,7 +83,12 @@ class ScanPipeline:
                 idx += 1
                 continue
 
+            # Publish the index before checking the flag: terminate() does the
+            # reverse, so one side always sees the other.
             self._current_index = idx
+            if self._terminated:
+                log.info("Pipeline terminated — skipping remaining stages")
+                break
 
             # ── Skip guard ──────────────────────────────────────────
             skip_reason = stage.can_execute(self._eval_ctx)
@@ -116,8 +128,6 @@ class ScanPipeline:
 
             idx += 1
 
-        self._current_index = None
-
     # ── Termination ─────────────────────────────────────────────────
 
     def terminate(self) -> None:
@@ -127,18 +137,40 @@ class ScanPipeline:
         if current is not None:
             current.terminate()
 
+    def reset_termination(self) -> None:
+        """Allow the next :meth:`execute` call to run the unfinished stages."""
+        self._terminated = False
+
+    @property
+    def terminated(self) -> bool:
+        """Whether termination was requested and not since reset."""
+        return self._terminated
+
+    @property
+    def has_unfinished_stages(self) -> bool:
+        """Whether any stage has yet to finish."""
+        return any(not stage.finished for stage in self.stages)
+
     # ── Mutation ────────────────────────────────────────────────────
 
-    def append_stages(self, new_stages: List[ScanStageMixin]) -> None:
+    def append_stages(
+        self,
+        new_stages: List[ScanStageMixin],
+        *,
+        keep_terminated: bool = False,
+    ) -> None:
         """Append stages to the pipeline.
 
-        If the pipeline has already finished (or was terminated), reset
-        the terminated flag so a subsequent :meth:`execute` call will
-        pick up the new stages.
+        If the pipeline is idle after being terminated, reset the terminated
+        flag so a subsequent :meth:`execute` call will pick up the new
+        stages. A pipeline still winding down stays terminated, otherwise
+        the cancelled run would carry on into the new stages. Pass
+        *keep_terminated* when a cancelled run is claimed but may not have
+        reached :meth:`execute` yet; the caller then resets the flag itself.
         """
         self.stages.extend(new_stages)
-        if self._terminated:
-            self._terminated = False
+        if not (keep_terminated or self._executing):
+            self.reset_termination()
 
     def update_stage(self, index: int, new_stage: ScanStageMixin) -> None:
         """Replace a future stage that has not yet started.

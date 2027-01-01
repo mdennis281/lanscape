@@ -17,6 +17,8 @@ import websockets
 # static analysis — hence the targeted no-name-in-module suppression.
 from websockets.server import WebSocketServerProtocol  # pylint: disable=no-name-in-module
 
+from lanscape.core.errors import SubnetScanTerminationFailure
+from lanscape.core.subnet_scan import ScanManager
 from lanscape.ui.ws.protocol import (
     WSRequest,
     WSResponse,
@@ -473,6 +475,15 @@ class WebSocketServer:
                 self.log.debug(f"Error in client change callback: {e}")
 
 
+def stop_active_scans() -> None:
+    """Terminate running scans so their threads don't hold up process exit."""
+    try:
+        ScanManager().terminate_scans()
+    except SubnetScanTerminationFailure as exc:
+        logging.getLogger('WebSocketServer').warning(
+            'Some scans are still finishing in-flight work: %s', exc)
+
+
 def run_server(host: str = WebSocketServer.DEFAULT_HOST,
                port: int = WebSocketServer.DEFAULT_PORT,
                debug_mode: bool = False) -> None:
@@ -487,7 +498,10 @@ def run_server(host: str = WebSocketServer.DEFAULT_HOST,
         debug_mode: Enable debug handler registration
     """
     server = WebSocketServer(host, port, debug_mode=debug_mode)
-    asyncio.run(server.serve_forever())
+    try:
+        asyncio.run(server.serve_forever())
+    finally:
+        stop_active_scans()
 
 
 if __name__ == '__main__':

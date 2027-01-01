@@ -22,7 +22,7 @@ from subprocess import Popen
 from pydantic import BaseModel
 from pwa_launcher import open_pwa, ChromiumNotFoundError
 
-from lanscape.ui.ws.server import WebSocketServer
+from lanscape.ui.ws.server import WebSocketServer, stop_active_scans
 from lanscape.ui.react_proxy.discovery import (
     DiscoveryService,
     DiscoverResponse,
@@ -405,6 +405,7 @@ class WebappServerController:
 
     def _shutdown(self) -> None:
         """Shutdown all servers and validate port closure."""
+        self._shutdown_event.set()
         log.info('Shutting down...')
         errors = []
 
@@ -437,6 +438,9 @@ class WebappServerController:
             except Exception as e:  # pylint: disable=broad-exception-caught
                 errors.append(f'WebSocket server (port {self.ws_port}): {e}')
 
+        # Scan threads would otherwise keep running past interpreter shutdown
+        stop_active_scans()
+
         # Validate ports are released
         log.debug('Waiting for OS to release ports...')
         time.sleep(0.3)  # Brief wait for OS to release ports
@@ -458,6 +462,8 @@ class WebappServerController:
     def _delayed_shutdown_check(self) -> None:
         """Check if clients reconnected during the shutdown delay."""
         time.sleep(2)  # Brief delay to allow for quick reconnects
+        if self._shutdown_event.is_set():
+            return  # already shutting down, e.g. Ctrl+C
         if self._client_count == 0:  # Check again after delay
             # Had connections before, now zero - time to shutdown
             log.info('All clients disconnected, shutting down...')
