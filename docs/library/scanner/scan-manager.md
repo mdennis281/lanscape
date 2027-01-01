@@ -88,9 +88,11 @@ Block until the specified scan finishes.
 
 ---
 
-### `terminate_scans() -> None`
+### `terminate_scans(timeout: float = 10.0) -> None`
 
-Terminate all currently running scans. Calls `scan.terminate()` on each active scan.
+Terminate all currently running scans. Every scan is told to stop first, then `timeout` covers the wait for all of them together.
+
+**Raises:** `SubnetScanTerminationFailure` if any scan is still stopping after `timeout` seconds.
 
 ## Example: Multiple Sequential Scans
 

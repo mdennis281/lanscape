@@ -34,6 +34,7 @@ class ScanStageMixin(ABC):
         self._skipped: bool = False
         self._skip_reason: Optional[str] = None
         self.running: bool = False
+        self._terminate_requested: bool = False
         self._lock = threading.Lock()
         self._start_time: float = 0.0
         self._end_time: float = 0.0
@@ -62,6 +63,11 @@ class ScanStageMixin(ABC):
     def finished(self) -> bool:
         """Return whether the stage has finished executing."""
         return self._finished
+
+    @property
+    def terminate_requested(self) -> bool:
+        """Return whether :meth:`terminate` has been called on this stage."""
+        return self._terminate_requested
 
     def increment(self) -> None:
         """Thread-safe increment of the completed counter."""
@@ -123,11 +129,16 @@ class ScanStageMixin(ABC):
     def run(self, context: 'ScanContext') -> None:
         """Entry-point called by :class:`ScanPipeline`.
 
-        Wraps :meth:`execute` with pre/post bookkeeping.
+        Wraps :meth:`execute` with pre/post bookkeeping. A stage that was
+        terminated before it got here finishes without executing.
         """
-        self.running = True
-        self._finished = False
         self._start_time = time()
+        with self._lock:
+            self.running = not self._terminate_requested
+            self._finished = not self.running
+        if self._finished:
+            self._end_time = self._start_time
+            return
         try:
             self.execute(context)
         finally:
@@ -141,4 +152,6 @@ class ScanStageMixin(ABC):
 
     def terminate(self) -> None:
         """Request graceful termination of the stage."""
-        self.running = False
+        with self._lock:
+            self._terminate_requested = True
+            self.running = False

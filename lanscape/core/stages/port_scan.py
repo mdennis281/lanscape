@@ -1,7 +1,8 @@
 """Port scanning stage."""
 
 import logging
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import List
 
 from lanscape.core.scan_stage import ScanStageMixin
@@ -106,6 +107,7 @@ class PortScanStage(ScanStageMixin):
             multiplier_controller=mc,
             thread_name_prefix="PortScan",
             on_job_error=on_error,
+            should_stop=lambda: self.terminate_requested,
         )
 
         jobs = [
@@ -126,41 +128,61 @@ class PortScanStage(ScanStageMixin):
         ports: List[int],
         context: ScanContext,
     ) -> None:
-        """Scan all ports on a single device, then mark it port-scanned."""
+        """Scan all ports on a single device, then record the ports tested.
+
+        Workers pull ports from a shared iterator instead of each port being
+        queued as its own future, so a full port list costs nothing up front
+        and termination takes effect after the probes already in flight.
+        """
+        if self.terminate_requested:
+            return
+
         device.stage = 'scanning'
         device.ports_scanned = 0
         device.ports_to_scan = len(ports)
 
-        # Executor is managed manually so that on early termination
-        # shutdown(cancel_futures=True, wait=False) is not overridden by
-        # the context manager's shutdown(wait=True) on __exit__.
-        executor = ThreadPoolExecutor(
+        pending = iter(ports)
+        tested: set[int] = set()
+        lock = threading.Lock()
+        abort = threading.Event()
+
+        def _drain_ports() -> None:
+            while not (abort.is_set() or self.terminate_requested):
+                with lock:
+                    port = next(pending, None)
+                if port is None:
+                    return
+                try:
+                    self._test_port(device, port)
+                except Exception as exc:  # pylint: disable=broad-except
+                    log.debug('Port scan of %s:%s raised: %s', device.ip, port, exc)
+                # A port cut short by termination may lack its service result,
+                # so leave it unrecorded for a later stage to test again.
+                if not self.terminate_requested:
+                    with lock:
+                        tested.add(port)
+
+        # Leaving the block waits for the workers, so once this returns
+        # nothing is still probing the device.
+        with ThreadPoolExecutor(
             max_workers=self.cfg.t_cnt_port,
             thread_name_prefix=f"{device.ip}-PortScan",
-        )
-        try:
-            futures = {
-                executor.submit(self._test_port, device, port): port
-                for port in ports
-            }
-            for future in as_completed(futures):
-                if not self.running:
-                    break
-                try:
-                    future.result()
-                except Exception as exc:  # pylint: disable=broad-except
-                    log.debug('Port scan future raised: %s', exc)
-        finally:
-            executor.shutdown(cancel_futures=True, wait=False)
+        ) as executor:
+            try:
+                for _ in range(min(self.cfg.t_cnt_port, len(ports))):
+                    executor.submit(_drain_ports)
+            except Exception:
+                abort.set()  # the retry manager will rerun the whole device
+                raise
 
         device.stage = 'complete'
-        context.mark_port_scanned(device.ip, set(ports), settings_key(self.cfg))
+        context.mark_port_scanned(device.ip, tested, settings_key(self.cfg))
 
     @job_tracker
     def _test_port(self, device: Device, port: int) -> bool:
         """Test a single port and optionally scan its service."""
         is_open = device.test_port(port, self.cfg.port_scan_config)
         self.increment()
-        if is_open and self.cfg.scan_services:
+        if is_open and self.cfg.scan_services and not self.terminate_requested:
             device.scan_service(port, self.cfg.service_scan_config)
         return is_open

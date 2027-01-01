@@ -179,7 +179,8 @@ class ThreadPoolRetryManager:
         retry_config: RetryConfig,
         multiplier_controller: MultiplierController,
         thread_name_prefix: str = "RetryPool",
-        on_job_error: Optional[Callable[[Any, Exception, str], None]] = None
+        on_job_error: Optional[Callable[[Any, Exception, str], None]] = None,
+        should_stop: Optional[Callable[[], bool]] = None
     ):
         """
         Initialize the retry manager.
@@ -191,12 +192,15 @@ class ThreadPoolRetryManager:
             thread_name_prefix: Prefix for thread names
             on_job_error: Optional callback when a job fails permanently
                           Signature: (job_id, exception, traceback_str)
+            should_stop: Optional callback; once it returns True no more jobs
+                         are submitted and failed jobs are not retried
         """
         self._base_workers = max_workers
         self._retry_config = retry_config
         self._multiplier = multiplier_controller
         self._thread_prefix = thread_name_prefix
         self._on_job_error = on_job_error
+        self._should_stop = should_stop or (lambda: False)
         self._log = logging.getLogger('ThreadPoolRetryManager')
         self._pending_retries: List[RetryJob] = []
         self._retry_lock = Lock()
@@ -220,12 +224,13 @@ class ThreadPoolRetryManager:
             jobs: List of RetryJob objects to execute
 
         Returns:
-            Dict mapping job_id to result (or None if job failed after all retries)
+            Dict mapping job_id to result (or None if job failed after all retries).
+            Jobs never submitted because of ``should_stop`` are absent.
         """
         results: Dict[Any, Optional[T]] = {}
         work_queue = list(jobs)
 
-        while work_queue:
+        while work_queue and not self._should_stop():
             current_workers = self._get_current_workers()
             self._log.debug(
                 f'Processing {len(work_queue)} jobs with {current_workers} workers'
@@ -239,10 +244,11 @@ class ThreadPoolRetryManager:
                 thread_name_prefix=self._thread_prefix
             ) as executor:
                 # Submit all jobs
-                future_to_job: Dict[Future, RetryJob] = {
-                    executor.submit(job.execute): job
-                    for job in work_queue
-                }
+                future_to_job: Dict[Future, RetryJob] = {}
+                for job in work_queue:
+                    if self._should_stop():
+                        break
+                    future_to_job[executor.submit(job.execute)] = job
 
                 # Process results as they complete
                 for future in as_completed(future_to_job):
@@ -270,6 +276,11 @@ class ThreadPoolRetryManager:
         results: Dict[Any, Any]
     ) -> None:
         """Handle a failed job, potentially scheduling a retry."""
+        if self._should_stop():
+            self._log.debug(f'Job {job.job_id} failed while stopping: {error}')
+            results[job.job_id] = None
+            return
+
         tb_str = traceback.format_exc()
 
         if job.retry_count < job.max_retries:

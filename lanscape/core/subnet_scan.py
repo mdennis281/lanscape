@@ -5,7 +5,8 @@ import uuid
 import logging
 import ipaddress
 import threading
-from time import time, sleep
+import traceback
+from time import monotonic, time, sleep
 from typing import List, Union
 
 # Third-party imports
@@ -62,6 +63,13 @@ class SubnetScanner():
         self.uid = str(uuid.uuid4())
         self.log: logging.Logger = logging.getLogger('SubnetScanner')
 
+        # Lifecycle: at most one worker executes the pipeline at a time.
+        # Reentrant because append_stages restarts the pipeline under it.
+        self._lifecycle_lock = threading.RLock()
+        self._worker_active = False
+        self._restart_requested = False
+        self._run_ended = threading.Event()
+
         # Build pipeline stages
         stage_instances = build_stages(self.pipeline_cfg)
         self.pipeline = ScanPipeline(
@@ -79,72 +87,143 @@ class SubnetScanner():
         """
         Scan the subnet for devices and open ports using the stage pipeline.
         """
+        self.claim_worker()
+        self.job_stats.clear_stats()
+        self._run_pipeline()
+        return self.results
+
+    def claim_worker(self) -> None:
+        """Mark the scan as running, ahead of the thread that will run it.
+
+        Called by :meth:`start`, and by :class:`ScanManager` before it spawns
+        the scan thread, so a scan is never briefly seen as idle while its
+        thread is starting up. Does nothing if already claimed.
+        """
+        with self._lifecycle_lock:
+            if self._worker_active:
+                return
+            self._worker_active = True
+            self._begin_run()
+
+    def _begin_run(self) -> None:
+        """Enter the running state. Caller holds the lifecycle lock."""
+        self._run_ended = threading.Event()
         self._set_stage('scanning devices')
         self.running = True
 
-        # Start the neighbor table service so discovery stages can
-        # resolve MAC addresses via the OS ARP / NDP cache.
+    def _run_pipeline(self) -> None:
+        """Execute the pipeline until no work is left, then settle the scan state."""
+        while True:
+            try:
+                self._execute_pipeline()
+            except Exception as exc:
+                self.log.exception("Pipeline execution failed")
+                self.context.errors.append(ScanErrorInfo(
+                    basic=f"Scan failed: {exc}",
+                    traceback=traceback.format_exc(),
+                ))
+                with self._lifecycle_lock:
+                    self._finish_run()
+                raise
+
+            with self._lifecycle_lock:
+                if self._restart_requested:
+                    # Stages were appended while a terminated run wound down
+                    self._restart_requested = False
+                    self._run_ended.set()
+                    self.pipeline.reset_termination()
+                    self._begin_run()
+                    continue
+                if not self.pipeline.terminated and self.pipeline.has_unfinished_stages:
+                    continue  # appended just as the pipeline ran out of stages
+                self._finish_run()
+                return
+
+    def _execute_pipeline(self) -> None:
+        """Run the pipeline once with the neighbor table service available."""
+        # Discovery stages resolve MAC addresses via the OS ARP / NDP cache.
         neighbor_svc = NeighborTableService.instance()
-        neighbor_svc.start()
-
+        neighbor_svc.acquire()
         try:
-            self.job_stats.clear_stats()
             self.pipeline.execute(self.context)
-        except Exception:
-            self.log.exception("Pipeline execution failed")
-            raise
         finally:
-            neighbor_svc.stop()
+            neighbor_svc.release()
 
+    def _finish_run(self) -> None:
+        """Enter the final state. Caller holds the lifecycle lock."""
+        outcome = 'terminated' if self.pipeline.terminated else 'complete'
         # Set stage BEFORE running=False so the broadcast loop never sees
         # running=False with a stale stage (e.g. 'testing ports').
-        self._set_stage('complete')
+        self._set_stage(outcome)
         self.results.end_time = time()
         self.running = False
+        self._restart_requested = False
+        self._worker_active = False
+        self._run_ended.set()
 
-        devices_found = len(self.context.devices)
-        open_ports = sum(len(d.ports) for d in self.context.devices)
+        devices = self.context.devices
+        open_ports = sum(len(d.ports) for d in devices)
         self.log.info(
-            f'Scan complete for {self.subnet_str}: '
-            f'{devices_found} device(s) found, {open_ports} open port(s)'
+            f'Scan {outcome} for {self.subnet_str}: '
+            f'{len(devices)} device(s) found, {open_ports} open port(s)'
         )
 
-        return self.results
-
-    def terminate(self):
+    def request_terminate(self) -> None:
         """
-        Terminate the scan operation.
+        Ask the scan to stop, without waiting for it.
 
-        Attempts a graceful shutdown of all scan operations and waits for running
-        tasks to complete. Raises an exception if termination takes too long.
+        The stage becomes ``terminating``, then ``terminated`` once in-flight
+        work has drained. Has no effect on a scan that already finished.
+        """
+        with self._lifecycle_lock:
+            if not self._worker_active:
+                if self.results.stage == 'instantiated':
+                    self.pipeline.terminate()
+                    self._set_stage('terminated')
+                return
+            self._restart_requested = False
+            # Set stage BEFORE running=False so the broadcast loop always sees
+            # 'terminating' when it detects the scan is no longer running.
+            self._set_stage('terminating')
+            self.running = False
+            # Stops the current stage and skips the remaining ones
+            self.pipeline.terminate()
+
+    def terminate(self, timeout: float = 10.0) -> bool:
+        """
+        Terminate the scan operation and wait for its running work to finish.
+
+        Only this scan's own work is waited on; other scans are unaffected.
+        If the wait times out the scan is still stopping, and its stage becomes
+        ``terminated`` once the remaining work drains.
+
+        Args:
+            timeout: Seconds to wait for running work to finish
 
         Returns:
             bool: True if terminated successfully
 
         Raises:
-            SubnetScanTerminationFailure: If the scan cannot be terminated within the timeout
+            SubnetScanTerminationFailure: If work is still running after *timeout*
         """
-        # Set stage BEFORE running=False so the broadcast loop always sees
-        # 'terminating' when it detects the scan is no longer running.
-        self._set_stage('terminating')
-        self.running = False
-
-        # Terminate the pipeline (stops current + skips remaining stages)
-        self.pipeline.terminate()
-
-        for _ in range(20):
-            if not self.job_stats.running:
-                self._set_stage('terminated')
+        with self._lifecycle_lock:
+            self.request_terminate()
+            if not self._worker_active:
                 return True
-            sleep(.5)
-        raise SubnetScanTerminationFailure(self.job_stats.running)
+            run_ended = self._run_ended
+
+        if not run_ended.wait(timeout):
+            raise SubnetScanTerminationFailure(self.job_stats.get_stats_copy()['running'])
+        return True
 
     def append_stages(self, stage_configs: List[dict]) -> None:
         """Append new stages to an active or completed scan.
 
         Builds concrete stage instances from config dicts and appends
         them to the pipeline.  If the scan has already finished, it is
-        restarted in a new thread so the new stages execute.
+        restarted in a new thread so the new stages execute. If it was
+        terminated but is still winding down, the new stages start once
+        the cancelled work has drained.
         """
         stage_entries = [StageConfig.from_dict(sc) for sc in stage_configs]
         temp_cfg = PipelineConfig(
@@ -154,10 +233,14 @@ class SubnetScanner():
             hostname_config=self.pipeline_cfg.hostname_config,
         )
         new_instances = build_stages(temp_cfg)
-        self.pipeline.append_stages(new_instances)
-
-        if not self.running:
-            self._restart_pipeline()
+        with self._lifecycle_lock:
+            self.pipeline.append_stages(new_instances)
+            if self.running:
+                return
+            if self._worker_active:
+                self._restart_requested = True
+            else:
+                self._restart_pipeline()
 
     def update_stage(self, index: int, stage_config: dict) -> None:
         """Replace a pending (not yet started) stage on a running scan.
@@ -178,26 +261,8 @@ class SubnetScanner():
 
     def _restart_pipeline(self) -> None:
         """Restart pipeline execution in a background thread for appended stages."""
-        self.running = True
-        self._set_stage('scanning devices')
-
-        def _run() -> None:
-            neighbor_svc = NeighborTableService.instance()
-            neighbor_svc.start()
-            try:
-                self.pipeline.execute(self.context)
-            except Exception:
-                self.log.exception("Pipeline execution failed (restart)")
-                raise
-            finally:
-                neighbor_svc.stop()
-
-            self._set_stage('complete')
-            self.results.end_time = time()
-            self.running = False
-
-        t = threading.Thread(target=_run)
-        t.start()
+        self.claim_worker()
+        threading.Thread(target=self._run_pipeline).start()
 
     def _estimate_alive_devices(self) -> float:
         """
@@ -631,13 +696,29 @@ class ScanManager:
                 return scan
         return None  # Explicitly return None for consistency
 
-    def terminate_scans(self):
+    def terminate_scans(self, timeout: float = 10.0) -> None:
         """
-        Terminate all active scans
+        Terminate all active scans.
+
+        Every scan is told to stop before any is waited on, and *timeout*
+        covers all of them together.
+
+        Raises:
+            SubnetScanTerminationFailure: If any scan is still stopping after *timeout*
         """
-        for scan in self.scans:
-            if scan.running:
-                scan.terminate()
+        scans = list(self.scans)
+        for scan in scans:
+            scan.request_terminate()
+
+        deadline = monotonic() + timeout
+        failure: SubnetScanTerminationFailure | None = None
+        for scan in scans:
+            try:
+                scan.terminate(timeout=max(0.0, deadline - monotonic()))
+            except SubnetScanTerminationFailure as exc:
+                failure = exc
+        if failure is not None:
+            raise failure
 
     def wait_until_complete(self, scan_id: str) -> SubnetScanner:
         """Wait for a scan to complete."""
@@ -656,6 +737,7 @@ class ScanManager:
         Returns:
             Thread: The thread running the scan
         """
+        scan.claim_worker()
         t = threading.Thread(target=scan.start)
         t.start()
         return t

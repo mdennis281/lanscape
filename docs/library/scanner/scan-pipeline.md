@@ -125,7 +125,7 @@ Optional:
 | `check_availability(eval_ctx) -> str \| None` | **Classmethod.** Return `None` if this stage type can run, or a reason string to skip. Default: always allows. Override this to add a skip guard. |
 | `can_execute(eval_ctx) -> str \| None` | Instance guard called by `ScanPipeline`. Delegates to `check_availability()`. |
 | `mark_skipped(reason)` | Mark the stage as skipped without executing it |
-| `terminate()` | Request graceful stop by setting `running = False` |
+| `terminate()` | Request graceful stop by setting `running = False` and `terminate_requested = True` |
 
 ### Lifecycle
 
@@ -205,7 +205,7 @@ ScanPipeline(
 |--------|-------------|
 | `execute(context)` | Run each stage in order, passing the shared context. Skips stages whose `can_execute()` guard returns a reason. |
 | `terminate()` | Terminate the current stage and skip remaining stages |
-| `append_stages(new_stages)` | Append additional stages to the pipeline. If the pipeline was already terminated, resets the terminated flag so the new stages will execute on the next `execute()` call. |
+| `append_stages(new_stages)` | Append additional stages to the pipeline. If the pipeline is idle after being terminated, resets the terminated flag so the new stages will execute on the next `execute()` call. A pipeline still winding down stays terminated. |
 | `update_stage(index, new_stage)` | Replace a pending (not yet started) stage at the given index with a new stage instance. Raises `ValueError` if the stage is already running or finished. |
 
 ### Properties

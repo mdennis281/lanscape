@@ -577,6 +577,8 @@ class NeighborTableService:
         self._refresh_cond = threading.Condition()
         self._refresh_count: int = 0
         self._running = False
+        self._users = 0
+        self._users_lock = threading.Lock()
         self._fetch_failure_reasons: List[str] = []
         self._failure_lock = threading.Lock()
 
@@ -605,6 +607,24 @@ class NeighborTableService:
     def is_running(self) -> bool:
         """Whether the background refresh thread is active."""
         return self._running
+
+    def acquire(self) -> None:
+        """Register a user of the service, starting it if it isn't running.
+
+        Pair with :meth:`release`. Concurrent scans share the one service,
+        so it must outlive whichever of them finishes first.
+        """
+        with self._users_lock:
+            if not self._running:
+                self.start()
+            self._users += 1
+
+    def release(self) -> None:
+        """Drop a user registered by :meth:`acquire`; the last one stops the service."""
+        with self._users_lock:
+            self._users = max(0, self._users - 1)
+            if self._users == 0:
+                self.stop()
 
     def start(
         self,
