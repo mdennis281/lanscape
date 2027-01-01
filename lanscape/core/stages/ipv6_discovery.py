@@ -138,7 +138,8 @@ class IPv6NDPDiscoveryStage(ScanStageMixin):
         self.log.debug("Harvesting %d IPv6 neighbor entries", len(candidates))
 
         def _resolve_device(dev: Device) -> Device:
-            dev.get_metadata(hostname_config=self.cfg.hostname_config)
+            if not self.terminate_requested:
+                dev.get_metadata(hostname_config=self.cfg.hostname_config)
             dev.stage = 'found'
             return dev
 
@@ -379,5 +380,6 @@ class IPv6MDNSDiscoveryStage(ScanStageMixin):
             context.add_device(dev)
 
         for dev in discovered.values():
-            dev.get_metadata(hostname_config=self.cfg.hostname_config)
+            if not self.terminate_requested:
+                dev.get_metadata(hostname_config=self.cfg.hostname_config)
             dev.stage = 'found'

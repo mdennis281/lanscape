@@ -122,7 +122,8 @@ class ARPQueryStage(ScanStageMixin):
             return
 
         def _resolve(dev: Device) -> None:
-            dev.get_metadata(hostname_config=self.cfg.hostname_config)
+            if not self.terminate_requested:
+                dev.get_metadata(hostname_config=self.cfg.hostname_config)
             dev.stage = 'found'
 
         workers = max(1, min(self.cfg.t_cnt, len(candidates)))

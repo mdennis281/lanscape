@@ -11,11 +11,16 @@ import pytest
 from lanscape.core.decorators import JobStats
 from lanscape.core.errors import SubnetScanTerminationFailure
 from lanscape.core.models.enums import StageType
-from lanscape.core.neighbor_table import NeighborTableService
+from lanscape.core.neighbor_table import NeighborEntry, NeighborTableService, build_table
 from lanscape.core.net_tools.device import Device
-from lanscape.core.scan_config import PipelineConfig, PortScanStageConfig, StageConfig
+from lanscape.core.scan_config import (
+    ARPQueryStageConfig, IPv6MDNSDiscoveryStageConfig, IPv6NDPDiscoveryStageConfig,
+    PipelineConfig, PortScanStageConfig, StageConfig,
+)
 from lanscape.core.scan_context import ScanContext
 from lanscape.core.scan_stage import ScanStageMixin
+from lanscape.core.stages.arp_query import ARPQueryStage
+from lanscape.core.stages.ipv6_discovery import IPv6MDNSDiscoveryStage, IPv6NDPDiscoveryStage
 from lanscape.core.stages.port_scan import PortScanStage, settings_key
 from lanscape.core.subnet_scan import ScanManager, SubnetScanner
 from lanscape.core.threadpool_retry import (
@@ -297,6 +302,66 @@ class TestPortScanTermination:
 
         assert sorted(calls) == ports
         assert ctx.get_scanned_ports('10.0.0.1') == set(ports)
+
+
+class TestMetadataTermination:
+    """Terminating during metadata resolution skips the devices still queued."""
+
+    @staticmethod
+    def _resolved_after_terminate(stage: ScanStageMixin, run) -> int:
+        """Terminate on the first device resolved; return how many were."""
+        resolved = []
+
+        def _get_metadata(device, **_kwargs):
+            resolved.append(device.ip)
+            stage.terminate()
+
+        with patch.object(Device, 'get_metadata', _get_metadata):
+            run()
+        return len(resolved)
+
+    @pytest.mark.parametrize('version', [4, 6])
+    def test_neighbor_table_stages(self, version):
+        """ARP query and IPv6 NDP."""
+        prefix = '10.0.0.' if version == 4 else 'fd00::'
+        subnet = '10.0.0.0/24' if version == 4 else 'fd00::/64'
+        svc = MagicMock()
+        svc.get_table.return_value = build_table([
+            NeighborEntry(ip=f'{prefix}{i}', mac=f'aa:bb:cc:00:00:0{i}', ip_version=version)
+            for i in range(1, 6)
+        ])
+        ctx = ScanContext(subnet)
+        if version == 4:
+            stage = ARPQueryStage(ARPQueryStageConfig(t_cnt=1), subnet=subnet)
+            stage.running = True
+            count = self._resolved_after_terminate(stage, lambda: stage._harvest(ctx, svc))
+        else:
+            stage = IPv6NDPDiscoveryStage(IPv6NDPDiscoveryStageConfig(t_cnt=1))
+            stage.running = True
+            stage._neighbor_svc = svc
+            count = self._resolved_after_terminate(
+                stage, lambda: stage._harvest_ndp_devices(ctx))
+        assert count == 1
+        assert all(d.stage == 'found' for d in ctx.devices)
+
+    def test_mdns_stage(self):
+        """IPv6 mDNS resolves one device at a time."""
+        stage = IPv6MDNSDiscoveryStage(IPv6MDNSDiscoveryStageConfig(timeout=0.1))
+        ctx = ScanContext('fd00::/64')
+        info = MagicMock(server=None)
+        info.parsed_addresses.return_value = ['fd00::1', 'fd00::2', 'fd00::3']
+        zeroconf = MagicMock()
+        zeroconf.return_value.get_service_info.return_value = info
+
+        def _browse(zc, svc_type, listener):
+            listener.add_service(zc, svc_type, 'test')
+
+        module = 'lanscape.core.stages.ipv6_discovery'
+        with patch(f'{module}.Zeroconf', zeroconf), \
+                patch(f'{module}.ServiceBrowser', _browse), \
+                patch(f'{module}.NeighborTableService'):
+            assert self._resolved_after_terminate(stage, lambda: stage.run(ctx)) == 1
+        assert [d.stage for d in ctx.devices] == ['found'] * 3
 
 
 def test_retry_manager_stops_submitting_and_retrying():
